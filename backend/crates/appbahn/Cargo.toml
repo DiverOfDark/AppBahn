@@ -1,0 +1,11 @@
+[package]
+name = "appbahn"
+description = "AppBahn: templates in, running backing services out."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

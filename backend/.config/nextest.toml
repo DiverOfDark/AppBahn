@@ -1,0 +1,6 @@
+# CI reads the JUnit report of this profile.
+[profile.ci]
+fail-fast = false
+
+[profile.ci.junit]
+path = "junit.xml"

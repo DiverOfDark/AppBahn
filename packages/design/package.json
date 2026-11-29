@@ -1,0 +1,39 @@
+{
+  "name": "@appbahn/design",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "AppBahn's design language: tokens, fonts, brand assets and Svelte primitives.",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "svelte": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./tokens.json": "./tokens.json",
+    "./tokens.css": "./dist/tokens.css",
+    "./fonts.css": "./src/fonts.css",
+    "./base.css": "./src/base.css",
+    "./assets/*": "./src/assets/*"
+  },
+  "scripts": {
+    "build": "node scripts/build-tokens.ts",
+    "check": "svelte-check --tsconfig ./tsconfig.json"
+  },
+  "dependencies": {
+    "@fontsource/geist": "5.3.0",
+    "@fontsource/inter": "5.3.0",
+    "@fontsource/jetbrains-mono": "5.3.0",
+    "@lucide/svelte": "1.73.0"
+  },
+  "peerDependencies": {
+    "svelte": "^5.57.3"
+  },
+  "devDependencies": {
+    "@tsconfig/svelte": "^5.0.8",
+    "@types/node": "^24.19.2",
+    "svelte": "^5.57.3",
+    "svelte-check": "^4.7.7",
+    "typescript": "~6.0.3"
+  }
+}

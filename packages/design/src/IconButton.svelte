@@ -1,0 +1,40 @@
+<!--
+  A square button showing one Lucide icon. `label` names the action for
+  assistive technology and as the tooltip.
+-->
+<script lang="ts">
+  import type { LucideIcon } from "@lucide/svelte";
+  import type { HTMLButtonAttributes } from "svelte/elements";
+
+  interface Props extends HTMLButtonAttributes {
+    label: string;
+    icon: LucideIcon;
+  }
+
+  let { label, icon: Icon, type = "button", ...rest }: Props = $props();
+</script>
+
+<button class="icon-button" {type} aria-label={label} title={label} {...rest}>
+  <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
+</button>
+
+<style>
+  .icon-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-btn);
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .icon-button:hover {
+    background: var(--bg-raised);
+    color: var(--text-primary);
+  }
+</style>

@@ -1,0 +1,11 @@
+/* Self-hosted faces: Geist for headings, Inter for body, JetBrains Mono
+   for data. Only the weights tokens.json and base.css use. */
+@import "@fontsource/geist/400.css";
+@import "@fontsource/geist/600.css";
+@import "@fontsource/geist/700.css";
+@import "@fontsource/inter/300.css";
+@import "@fontsource/inter/400.css";
+@import "@fontsource/inter/500.css";
+@import "@fontsource/inter/600.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";

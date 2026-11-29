@@ -1,0 +1,29 @@
+{
+  "name": "appbahn",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "engines": {
+    "node": "26.13.1"
+  },
+  "scripts": {
+    "format": "prettier --write frontend site packages tests/e2e/ui",
+    "lint": "prettier --check frontend site packages tests/e2e/ui && eslint --max-warnings 0 frontend site packages tests/e2e/ui && stylelint --allow-empty-input \"{frontend,site}/**/*.{css,svelte,astro}\""
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.15.0",
+    "eslint-config-prettier": "10.1.8",
+    "eslint-plugin-astro": "3.2.1",
+    "eslint-plugin-svelte": "3.24.1",
+    "globals": "17.14.0",
+    "postcss-html": "2.0.0",
+    "prettier": "3.10.1",
+    "prettier-plugin-astro": "1.1.2",
+    "prettier-plugin-svelte": "4.2.0",
+    "stylelint": "18.0.0",
+    "svelte": "5.57.3",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.73.0"
+  }
+}
