@@ -1,5 +1,9 @@
 Every release of AppBahn, newest first, with its new features and fixes.
 
+## 0.0.2 (2026-11-29)
+
+No new features or fixes.
+
 ## 0.0.1 (2026-11-29)
 
 The first public release of AppBahn. It lays the groundwork; there is nothing to deploy with it yet.
