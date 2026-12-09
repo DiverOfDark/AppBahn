@@ -1,0 +1,63 @@
+# Optional fields: optional selection, orValue, hasValue and optional
+# entries in literals, as Kubernetes enables them.
+env = "postgres"
+
+[[case]]
+name = "orValue on an unset field"
+expr = "params.?storage.?class.orValue('standard')"
+type = "string"
+value = '"standard"'
+
+[[case]]
+name = "orValue on a set field"
+expr = "params.?storage.?size.orValue('1Gi')"
+type = "string"
+value = '"20Gi"'
+
+[[case]]
+name = "hasValue"
+expr = "params.?restoreFrom.?cluster.hasValue()"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "an optional map entry"
+expr = "params.parameters[?'effective_cache_size'].orValue('4GB')"
+type = "string"
+value = '"4GB"'
+
+[[case]]
+name = "an optional field in a map literal"
+expr = "{'size': params.storage.size, ?'storageClass': params.?storage.?class}"
+type = "map(string, string)"
+value = '{"size": "20Gi"}'
+
+[[case]]
+name = "an optional element in a list literal"
+expr = "[params.database, ?params.?owner]"
+type = "list(string)"
+value = '["orders", "orders_app"]'
+
+[[case]]
+name = "optional.of and value"
+expr = "optional.of(params.instances).value()"
+type = "int"
+value = "3"
+
+[[case]]
+name = "optional.none"
+expr = "optional.none().orValue(1)"
+type = "int"
+value = "1"
+
+[[case]]
+name = "an optional status field"
+expr = "db.?status.?lastSuccessfulBackup.orValue('never')"
+type = "string"
+value = '"never"'
+
+[[case]]
+name = "or between optionals"
+expr = "params.?storage.?class.or(optional.of('fast')).value()"
+type = "string"
+value = '"fast"'

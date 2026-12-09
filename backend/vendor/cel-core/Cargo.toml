@@ -1,0 +1,24 @@
+# cel-core-nodeve 0.5.2, a fork of cel-core 0.5.1, kept as source with the
+# changes PATCHES.md lists. The library keeps its upstream name, cel_core.
+[package]
+name = "cel-core-nodeve"
+version = "0.5.2"
+authors = ["ponix-dev"]
+description = "A fork of cel-core, the Common Expression Language (CEL) in Rust"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/nodeve-com/cel-core"
+publish = false
+
+[lib]
+name = "cel_core"
+
+[dependencies]
+# Only the time zone database: the calendar arithmetic is in src/eval/time.rs.
+# The database is bundled, so the WebAssembly build reads no files.
+jiff = { version = "1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
+logos = "0.14"
+regex = "1.10"
+
+[lints]
+workspace = true

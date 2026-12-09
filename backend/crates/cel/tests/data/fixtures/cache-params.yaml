@@ -1,0 +1,13 @@
+# The parameter schema of a fixture `cache` template.
+type: object
+properties:
+  shards:
+    type: integer
+  replicasPerShard:
+    type: integer
+  persistence:
+    type: boolean
+  size:
+    x-kubernetes-int-or-string: true
+  memory:
+    type: string

@@ -1,0 +1,28 @@
+# The counted tests of cel-spec's `simple` suite the engine does not pass,
+# each with the reason. The conformance test fails when a counted test fails
+# without an entry here, and when an entry here passes.
+
+# Type values (`int`, `type(x)`) as data: the checker types a list or a
+# conditional of them as `dyn` where cel-go keeps `type(dyn)`. The values are
+# right; only the deduced type differs, and templates do not compute with
+# type values.
+"type_deduction/type_decay/type_list_decay" = "a list of type values checks to list(dyn), not list(type(dyn))"
+"type_deduction/type_decay/type_ternary_decay" = "a conditional of type values checks to dyn, not type(dyn)"
+"type_deduction/type_decay/type_free_param_list_decay" = "a list of type values checks to list(dyn), not list(type(dyn))"
+"type_deduction/type_decay/type_free_param_list_decay_order_independent" = "a list of type values checks to list(dyn), not list(type(dyn))"
+"type_deduction/type_decay/type_nested_list_decay" = "a nested list of type values checks to list(dyn), not list(list(type(dyn)))"
+"type_deduction/type_decay/type_free_param_list_concat" = "concatenating lists of type values does not check"
+# A list of optionals of different types: the checker keeps the first type
+# where cel-go widens to dyn. Evaluation is right.
+"type_deduction/flexible_type_parameter_assignment/optional_dyn_promotion" = "a list of optional int and optional dyn checks to list(optional_type(int)), not list(optional_type(dyn))"
+"type_deduction/flexible_type_parameter_assignment/optional_dyn_promotion_2" = "a list of optional int and optional dyn checks to list(optional_type(int)), not list(optional_type(dyn))"
+# The tests declare functions of their own, which templates cannot.
+"type_deduction/functions/function_result_type" = "declares a function"
+"type_deduction/type_parameters/multiple_parameters_generality" = "declares a function"
+"type_deduction/type_parameters/multiple_parameters_generality_2" = "declares a function"
+"type_deduction/type_parameters/multiple_parameters_parameterized_ovl" = "declares a function"
+"type_deduction/type_parameters/multiple_parameters_parameterized_ovl_2" = "declares a function"
+"type_deduction/type_parameters_in_type_type/type_param_in_type_type_int" = "declares a function"
+"type_deduction/type_parameters_in_type_type/type_param_in_type_type_string" = "declares a function"
+"type_deduction/type_parameters_in_type_type/composite_type_param_in_type_type" = "declares a function"
+"type_deduction/type_parameters_in_type_type/nested_type_param_in_type_type" = "declares a function"

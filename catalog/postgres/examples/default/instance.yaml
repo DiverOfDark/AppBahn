@@ -1,0 +1,7 @@
+# A Postgres with every parameter at its default.
+apiVersion: templates.appbahn.cloud/v1
+kind: Postgres
+metadata:
+  name: orders-db
+  namespace: shop
+spec: {}

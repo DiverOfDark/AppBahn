@@ -2,6 +2,9 @@
 # `--deny warnings`, so any finding fails it. Add an exception only
 # here, with the reason and an expiry.
 [graph]
+# Only the platforms AppBahn builds for: Linux, and WebAssembly for the CEL
+# engine in the browser. Windows crates never build here.
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "wasm32-unknown-unknown"]
 all-features = true
 
 [advisories]
@@ -10,11 +13,18 @@ version = 2
 # and cannot see which crates crates.io has yanked; a yanked crate still
 # fails `cargo update`.
 yanked = "allow"
-ignore = []
 
 [licenses]
 version = 2
-allow = ["Apache-2.0", "MIT", "Unicode-3.0", "BSD-3-Clause", "ISC"]
+allow = [
+  "Apache-2.0", "MIT", "Unicode-3.0", "BSD-3-Clause", "ISC",
+  # ar_archive_writer, a build dependency of the Kubernetes client's JSONPath parser.
+  "Apache-2.0 WITH LLVM-exception",
+  # webpki-root-certs: Mozilla's root certificates, in the rustls TLS stack.
+  "CDLA-Permissive-2.0",
+  # foldhash, the hasher of hashbrown in the Kubernetes controller runtime.
+  "Zlib",
+]
 confidence-threshold = 0.9
 # The allow list is the licence policy, not an inventory of current dependencies.
 unused-allowed-license = "allow"
@@ -28,6 +38,15 @@ multiple-versions = "deny"
 wildcards = "deny"
 # Path dependencies between our own unpublished crates, such as req.
 allow-wildcard-paths = true
+skip = [
+  { crate = "base64@0.22.1", reason = "k8s-openapi 0.29 uses base64 0.22; kube-client 5.2 and serde-saphyr use 0.23" },
+  { crate = "getrandom@0.2.17", reason = "ring 0.17 uses getrandom 0.2; kube-runtime's ahash uses 0.4" },
+  { crate = "getrandom@0.3.4", reason = "the UI's websocket library, tungstenite, uses rand 0.9, which uses getrandom 0.3" },
+  { crate = "hashbrown@0.16.1", reason = "kube-runtime 5.2 uses hashbrown 0.16; indexmap 2.14, which the UI's OpenAPI library utoipa uses, uses 0.17" },
+  { crate = "jiff@0.2.46", reason = "k8s-openapi 0.29 uses jiff 0.2; the CEL engine uses jiff 1" },
+  { crate = "jiff-core@0.1.8", reason = "jiff 0.2's core, next to jiff 1's" },
+  { crate = "syn@2.0.119", reason = "most proc macros use syn 2; kube-runtime's darling and educe use syn 3" },
+]
 
 [sources]
 unknown-registry = "deny"

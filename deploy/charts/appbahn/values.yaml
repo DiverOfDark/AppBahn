@@ -1,0 +1,112 @@
+# Secrets for pulling the images, shared by the controller and the UI.
+imagePullSecrets: []
+
+# The controller: turns ResourceTemplates into kinds of their own, renders
+# their instances, and installs its CRDs and built-in roles at start.
+controller:
+  enabled: true
+
+  # The controller's image. A release's chart pins it by digest.
+  image:
+    repository: ghcr.io/diverofdark/appbahn
+    # Defaults to the chart's appVersion.
+    tag: ""
+    # sha256:…; when set, the image is pulled by this digest.
+    digest: ""
+    pullPolicy: IfNotPresent
+
+  # What the controller logs, as RUST_LOG filters it.
+  logLevel: info
+
+  rbac:
+    # What the controller may read, apply and delete: the objects templates
+    # render and the instances of the kinds templates generate. Templates
+    # may render any namespaced kind, an operator's included, and name any
+    # API group for their kind, so by default it may handle every kind. To
+    # narrow it, list the API groups and resources your templates render and
+    # generate.
+    renderedKinds:
+      - apiGroups: ["*"]
+        resources: ["*"]
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 512Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# The web UI: people sign in with OpenID Connect and see the template catalog
+# and their instances. Optional: the controller never depends on it. Set
+# `url` and `oidc.issuer` when you enable it.
+ui:
+  enabled: false
+
+  # The UI's image. A release's chart pins it by digest.
+  image:
+    repository: ghcr.io/diverofdark/appbahn-ui
+    # Defaults to the chart's appVersion.
+    tag: ""
+    # sha256:…; when set, the image is pulled by this digest.
+    digest: ""
+    pullPolicy: IfNotPresent
+
+  # The URL people open the UI at: an origin, with no path. The provider
+  # sends them back to <url>/auth/callback after they sign in.
+  url: https://appbahn.example.com
+
+  # The OpenID Connect provider, whose ID tokens the API server must accept
+  # too.
+  oidc:
+    # The issuer URL, exactly as the provider's ID tokens name it.
+    issuer: https://idp.example.com
+    # The UI's client at the provider; the API server must accept it as an
+    # audience.
+    clientId: appbahn
+    scopes: openid email profile
+    # A Secret in the release's namespace holding the client secret under
+    # `client-secret`, for a confidential client. A public client needs none.
+    existingSecret: ""
+    # CA certificates, as PEM, to trust for the provider, for a private CA.
+    ca: ""
+
+  session:
+    # A Secret in the release's namespace holding the key that seals session
+    # cookies under `session-key`: 32 bytes, base64, as from
+    # `openssl rand -base64 32`. Without one, each replica makes its own key
+    # at start, and sessions end when it restarts.
+    existingSecret: ""
+
+  # What the UI logs, as RUST_LOG filters it.
+  logLevel: info
+
+  replicas: 1
+  # The port the UI listens on.
+  port: 8080
+  # Runs the UI in the node's network, listening on `port` there.
+  hostNetwork: false
+
+  service:
+    type: ClusterIP
+    port: 80
+
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: appbahn.example.com
+    # A Secret with the certificate for host; none serves plain HTTP.
+    tlsSecretName: ""
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}

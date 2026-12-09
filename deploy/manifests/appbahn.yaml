@@ -1,0 +1,127 @@
+# The chart appbahn rendered with its default values: the controller; do not edit.
+---
+# Source: appbahn/templates/controller-serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: appbahn-controller
+  namespace: appbahn-system
+  labels:
+    app.kubernetes.io/name: appbahn
+    app.kubernetes.io/component: controller
+    app.kubernetes.io/part-of: appbahn
+
+---
+# Source: appbahn/templates/controller-rbac.yaml
+# What the controller may do, and nothing more: install its own CRDs and
+# built-in roles, generate a CRD and its roles per template, report on
+# templates, write binding Secrets, and handle the
+# objects templates render (rbac.renderedKinds).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: appbahn-controller
+  labels:
+    app.kubernetes.io/name: appbahn
+    app.kubernetes.io/component: controller
+    app.kubernetes.io/part-of: appbahn
+rules:
+  # Its own CRDs, applied at start, and the CRD each template generates,
+  # kept as generated.
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: [get, list, watch, create, patch, update]
+  # The built-in roles and the roles of each generated kind. A kind's API
+  # group is its template's choice, so the controller may grant what it does
+  # not hold.
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    verbs: [get, create, patch, escalate]
+  - apiGroups: [appbahn.cloud]
+    resources: [resourcetemplates, contracts]
+    verbs: [get, list, watch]
+  - apiGroups: [appbahn.cloud]
+    resources: [resourcetemplates/status]
+    verbs: [get, patch, update]
+  # Binding Secrets, with the outputs of each instance, and the Secrets
+  # instances read, watched so a change to one reconciles its readers.
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch, create, patch]
+  # Replicas an autoscaler owns are left to it.
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [list]
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: [get, list, watch, create, patch, update, delete]
+
+---
+# Source: appbahn/templates/controller-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: appbahn-controller
+  labels:
+    app.kubernetes.io/name: appbahn
+    app.kubernetes.io/component: controller
+    app.kubernetes.io/part-of: appbahn
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: appbahn-controller
+subjects:
+  - kind: ServiceAccount
+    name: appbahn-controller
+    namespace: appbahn-system
+
+---
+# Source: appbahn/templates/controller-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: appbahn-controller
+  namespace: appbahn-system
+  labels:
+    app.kubernetes.io/name: appbahn
+    app.kubernetes.io/component: controller
+    app.kubernetes.io/part-of: appbahn
+spec:
+  # One controller at a time: the old one stops before the new one starts.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: appbahn
+      app.kubernetes.io/component: controller
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: appbahn
+        app.kubernetes.io/component: controller
+        app.kubernetes.io/part-of: appbahn
+    spec:
+      serviceAccountName: appbahn-controller
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: controller
+          image: ghcr.io/diverofdark/appbahn:0.0.3
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: RUST_LOG
+              value: "info"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            limits:
+              memory: 512Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi

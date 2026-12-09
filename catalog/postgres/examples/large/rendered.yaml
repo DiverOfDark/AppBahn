@@ -1,0 +1,58 @@
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  annotations:
+    appbahn.cloud/manifest: db
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: postgres
+  name: ledger
+  namespace: payments
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: Postgres
+    name: ledger
+spec:
+  imageName: >-
+    ghcr.io/cloudnative-pg/postgresql:16.16-standard-trixie@sha256:fd5815e556d77de35e1a01ebbbdd6a3b51912a96f512ce54588de053701c90d0
+  instances: 3
+  resources:
+    limits:
+      memory: 8Gi
+    requests:
+      cpu: "2"
+      memory: 8Gi
+  storage:
+    size: 200Gi
+---
+apiVersion: v1
+data:
+  ca.crt: <masked>
+  database: <masked>
+  host: bGVkZ2VyLXJ3
+  password: <masked>
+  port: NTQzMg==
+  sslmode: cmVxdWlyZQ==
+  type: cG9zdGdyZXNxbA==
+  uri: <masked>
+  username: <masked>
+  version: MTY=
+kind: Secret
+metadata:
+  annotations:
+    appbahn.cloud/contract: postgresql/v1
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: postgres
+  name: ledger-postgresql-binding
+  namespace: payments
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: Postgres
+    name: ledger
+type: servicebinding.io/postgresql

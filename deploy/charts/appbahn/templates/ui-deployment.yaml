@@ -1,0 +1,106 @@
+{{- if .Values.ui.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: appbahn-ui
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "appbahn.ui.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.ui.replicas }}
+  {{- if .Values.ui.hostNetwork }}
+  # The node's port is free only once the old pod is gone.
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: appbahn-ui
+      app.kubernetes.io/component: ui
+  template:
+    metadata:
+      labels:
+        {{- include "appbahn.ui.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/ui-configmap.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: appbahn-ui
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.ui.hostNetwork }}
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ui
+          image: {{ include "appbahn.image" (list .Values.ui.image .) }}
+          imagePullPolicy: {{ .Values.ui.image.pullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: appbahn-ui
+          {{- if or .Values.ui.oidc.existingSecret .Values.ui.session.existingSecret }}
+          env:
+            {{- with .Values.ui.oidc.existingSecret }}
+            - name: APPBAHN_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: client-secret
+            {{- end }}
+            {{- with .Values.ui.session.existingSecret }}
+            - name: APPBAHN_UI_SESSION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: session-key
+            {{- end }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.ui.port }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          {{- if .Values.ui.oidc.ca }}
+          volumeMounts:
+            - name: oidc-ca
+              mountPath: /etc/appbahn-ui/oidc
+              readOnly: true
+          {{- end }}
+          resources:
+            {{- toYaml .Values.ui.resources | nindent 12 }}
+      {{- if .Values.ui.oidc.ca }}
+      volumes:
+        - name: oidc-ca
+          configMap:
+            name: appbahn-ui-oidc-ca
+      {{- end }}
+      {{- with .Values.ui.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.ui.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.ui.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

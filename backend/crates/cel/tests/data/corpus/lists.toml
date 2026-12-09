@@ -1,0 +1,111 @@
+# Lists and maps: the macros, list literals and map literals a template
+# builds objects with.
+env = "postgres"
+
+[[case]]
+name = "map over a list"
+expr = "params.extensions.map(e, 'CREATE EXTENSION IF NOT EXISTS ' + e)"
+type = "list(string)"
+value = '["CREATE EXTENSION IF NOT EXISTS pg_stat_statements", "CREATE EXTENSION IF NOT EXISTS pgcrypto", "CREATE EXTENSION IF NOT EXISTS vector"]'
+
+[[case]]
+name = "filter a list"
+expr = "params.extensions.filter(e, e.startsWith('pg'))"
+type = "list(string)"
+value = '["pg_stat_statements", "pgcrypto"]'
+
+[[case]]
+name = "map with a filter"
+expr = "params.extensions.map(e, e != 'vector', e.size())"
+type = "list(int)"
+value = "[18, 8]"
+
+[[case]]
+name = "all"
+expr = "params.extensions.all(e, e.size() < 64)"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "exists"
+expr = "params.extensions.exists(e, e == 'postgis')"
+type = "bool"
+value = "false"
+
+[[case]]
+name = "exists_one"
+expr = "params.extensions.exists_one(e, e.startsWith('pgc'))"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "concatenate lists"
+expr = "['plpgsql'] + params.extensions"
+type = "list(string)"
+value = '["plpgsql", "pg_stat_statements", "pgcrypto", "vector"]'
+
+[[case]]
+name = "instance ordinals from a count"
+expr = "[1, 2, 3, 4].filter(i, i <= params.instances).map(i, string(i))"
+type = "list(string)"
+value = '["1", "2", "3"]'
+
+[[case]]
+name = "a map literal for labels"
+expr = "{'app.kubernetes.io/name': db.metadata.name, 'app.kubernetes.io/managed-by': 'appbahn'}"
+type = "map(string, string)"
+value = '{"app.kubernetes.io/managed-by": "appbahn", "app.kubernetes.io/name": "orders-db"}'
+
+[[case]]
+name = "map keys"
+expr = "'tier' in params.labels.map(k, k)"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "map entries filtered"
+expr = "size(params.parameters.filter(k, params.parameters[k].endsWith('MB')))"
+type = "int"
+value = "2"
+
+[[case]]
+name = "all over a map"
+expr = "params.labels.all(k, params.labels[k].size() <= 63)"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "a nested list literal"
+expr = "[[1, 2], [params.instances]]"
+type = "list(list(int))"
+value = "[[1, 2], [3]]"
+
+[[case]]
+name = "a list of maps for env vars"
+expr = "[{'name': 'PGDATABASE', 'value': params.database}, {'name': 'PGUSER', 'value': params.owner}]"
+type = "list(map(string, string))"
+value = '[{"name": "PGDATABASE", "value": "orders"}, {"name": "PGUSER", "value": "orders_app"}]'
+
+[[case]]
+name = "a postgresql parameters map"
+expr = "params.parameters.filter(k, k == 'max_connections').map(k, k + '=' + params.parameters[k])"
+type = "list(string)"
+value = '["max_connections=200"]'
+
+[[case]]
+name = "size of a filtered list"
+expr = "size(db.status.conditions.filter(c, c.status == 'True'))"
+type = "int"
+value = "1"
+
+[[case]]
+name = "list equality"
+expr = "db.status.instanceNames == db.status.healthyPVC"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "map equality"
+expr = "params.parameters == {'max_connections': '200', 'shared_buffers': '512MB', 'work_mem': '8MB'}"
+type = "bool"
+value = "true"

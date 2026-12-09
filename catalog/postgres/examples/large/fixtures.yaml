@@ -1,0 +1,31 @@
+# What CloudNativePG adds once the Cluster runs: its status, and the Secrets
+# it creates and owns.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: ledger
+status:
+  instances: 3
+  readyInstances: 3
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ledger-app
+stringData:
+  dbname: app
+  username: app
+  password: fixture-password
+  host: ledger-rw
+  port: "5432"
+  uri: postgresql://app:fixture-password@ledger-rw.payments:5432/app
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ledger-ca
+stringData:
+  ca.crt: |
+    -----BEGIN CERTIFICATE-----
+    fixture
+    -----END CERTIFICATE-----

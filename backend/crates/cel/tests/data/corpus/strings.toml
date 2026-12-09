@@ -1,0 +1,141 @@
+# Building names, hosts and URLs from parameters: the standard library's
+# string functions and the strings extension Kubernetes enables.
+env = "postgres"
+
+[[case]]
+name = "concatenation for a resource name"
+expr = "db.metadata.name + '-app'"
+type = "string"
+value = '"orders-db-app"'
+
+[[case]]
+name = "a connection URI"
+expr = "'postgresql://' + params.owner + '@' + db.status.writeService + ':5432/' + params.database + '?sslmode=require'"
+type = "string"
+value = '"postgresql://orders_app@orders-db-rw:5432/orders?sslmode=require"'
+
+[[case]]
+name = "startsWith"
+expr = "db.spec.imageName.startsWith('ghcr.io/')"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "endsWith"
+expr = "params.storage.size.endsWith('Gi')"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "contains"
+expr = "db.spec.imageName.contains('postgresql')"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "matches"
+expr = "params.database.matches('^[a-z][a-z0-9_]*$')"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "size of a string"
+expr = "size(db.metadata.name)"
+type = "int"
+value = "9"
+
+[[case]]
+name = "lowerAscii and upperAscii"
+expr = "params.size.upperAscii() + '/' + 'ABC'.lowerAscii()"
+type = "string"
+value = '"MEDIUM/abc"'
+
+[[case]]
+name = "replace"
+expr = "params.owner.replace('_', '-')"
+type = "string"
+value = '"orders-app"'
+
+[[case]]
+name = "split"
+expr = "db.spec.imageName.split(':')"
+type = "list(string)"
+value = '["ghcr.io/cloudnative-pg/postgresql", "17.2"]'
+
+[[case]]
+name = "the image tag"
+expr = "db.spec.imageName.split(':')[1]"
+type = "string"
+value = '"17.2"'
+
+[[case]]
+name = "substring"
+expr = "db.metadata.name.substring(0, 6)"
+type = "string"
+value = '"orders"'
+
+[[case]]
+name = "indexOf and lastIndexOf"
+expr = "[db.spec.imageName.indexOf('/'), db.spec.imageName.lastIndexOf('/')]"
+type = "list(int)"
+value = "[7, 22]"
+
+[[case]]
+name = "charAt"
+expr = "params.version.charAt(0)"
+type = "string"
+value = '"1"'
+
+[[case]]
+name = "trim"
+expr = "'  orders  '.trim()"
+type = "string"
+value = '"orders"'
+
+[[case]]
+name = "join"
+expr = "params.extensions.join(',')"
+type = "string"
+value = '"pg_stat_statements,pgcrypto,vector"'
+
+[[case]]
+name = "a label value from a parameter"
+expr = "'app.kubernetes.io/part-of=' + params.labels['team']"
+type = "string"
+value = '"app.kubernetes.io/part-of=shop"'
+
+[[case]]
+name = "string of an int"
+expr = "string(params.instances)"
+type = "string"
+value = '"3"'
+
+[[case]]
+name = "string of a double"
+expr = "string(params.ratio)"
+type = "string"
+value = '"0.75"'
+
+[[case]]
+name = "string comparison"
+expr = "params.version >= '17' && params.version < '18'"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "format with %s and %d"
+expr = "'%s-%d'.format([params.database, params.instances])"
+type = "string"
+value = '"orders-3"'
+
+[[case]]
+name = "quote"
+expr = "strings.quote(params.owner)"
+type = "string"
+value = '"\"orders_app\""'
+
+[[case]]
+name = "bytes of a string"
+expr = "size(bytes(params.database))"
+type = "int"
+value = "6"

@@ -1,0 +1,32 @@
+# The values the `cache` environment's variables have in the corpus.
+params:
+  shards: 3
+  replicasPerShard: 1
+  persistence: true
+  size: 5Gi
+  memory: 512Mi
+vk:
+  apiVersion: valkey.io/v1alpha1
+  kind: ValkeyCluster
+  metadata:
+    name: sessions
+  spec:
+    shards: 3
+    replicasPerShard: 1
+    persistence:
+      size: 5Gi
+    config:
+      maxmemory-policy: allkeys-lru
+  status:
+    state: Ready
+    shards: 3
+    readyShards: 3
+    reason: ClusterHealthy
+    message: all shards are ready
+    conditions:
+      - type: Ready
+        status: "True"
+        reason: ClusterHealthy
+        message: all shards are ready
+        lastTransitionTime: "2026-12-01T09:30:00Z"
+        observedGeneration: 4

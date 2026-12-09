@@ -1,0 +1,58 @@
+{{- if .Values.controller.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: appbahn-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "appbahn.controller.labels" . | nindent 4 }}
+spec:
+  # One controller at a time: the old one stops before the new one starts.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: appbahn
+      app.kubernetes.io/component: controller
+  template:
+    metadata:
+      labels:
+        {{- include "appbahn.controller.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: appbahn-controller
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: controller
+          image: {{ include "appbahn.image" (list .Values.controller.image .) }}
+          imagePullPolicy: {{ .Values.controller.image.pullPolicy }}
+          env:
+            - name: RUST_LOG
+              value: {{ .Values.controller.logLevel | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml .Values.controller.resources | nindent 12 }}
+      {{- with .Values.controller.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.controller.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.controller.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

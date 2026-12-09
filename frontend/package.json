@@ -4,15 +4,17 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "pnpm --filter @appbahn/design build && vite",
-    "build": "pnpm --filter @appbahn/design build && vite build",
+    "generate": "openapi-typescript src/lib/api/openapi.json --output src/lib/api/schema.d.ts",
+    "dev": "pnpm generate && pnpm --filter @appbahn/design build && vite",
+    "build": "pnpm generate && pnpm --filter @appbahn/design build && vite build",
     "preview": "vite preview",
-    "check": "svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json"
+    "check": "pnpm generate && svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.1",
     "@tsconfig/svelte": "^5.0.8",
     "@types/node": "^24.19.2",
+    "openapi-typescript": "7.13.0",
     "svelte": "^5.57.3",
     "svelte-check": "^4.7.7",
     "typescript": "~6.0.3",
@@ -20,6 +22,7 @@
   },
   "dependencies": {
     "@appbahn/design": "workspace:*",
-    "@lucide/svelte": "1.73.0"
+    "@lucide/svelte": "1.77.0",
+    "openapi-fetch": "0.17.0"
   }
 }

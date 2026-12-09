@@ -15,6 +15,9 @@ export default ts.config(
       "**/node_modules/",
       "**/test-results/",
       "**/playwright-report/",
+      // Generated from the backend's OpenAPI document before every check
+      // and build.
+      "frontend/src/lib/api/schema.d.ts",
     ],
   },
   js.configs.recommended,
@@ -29,5 +32,25 @@ export default ts.config(
   {
     files: ["**/*.svelte", "**/*.svelte.ts"],
     languageOptions: { parserOptions: { parser: ts.parser } },
+  },
+  {
+    // The API client's types are the ones generated from the backend's
+    // OpenAPI document, so a backend change the UI does not follow fails the
+    // type check: a type of its own would hide it.
+    files: ["frontend/src/lib/api.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...[
+          "TSInterfaceDeclaration",
+          "TSEnumDeclaration",
+          "TSTypeAliasDeclaration[typeAnnotation.type!='TSIndexedAccessType']",
+        ].map((selector) => ({
+          selector,
+          message:
+            'The API client declares no type of its own: alias a generated one, components["schemas"][…] from ./api/schema.',
+        })),
+      ],
+    },
   },
 );

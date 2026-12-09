@@ -8,7 +8,7 @@ Website: [appbahn.cloud](https://appbahn.cloud)
 
 ## State
 
-AppBahn is at the start. The releases so far lay the groundwork: the `appbahn` binary, the web app's shell and its design system. There is nothing to deploy yet. [CHANGELOG.md](CHANGELOG.md) lists what each release adds.
+AppBahn is at the start: templates generate their own kinds and render their instances, and the web UI shows them, but the catalog of ready-made templates is still to come. It installs with Helm: the chart `appbahn` in `deploy/charts/` holds the controller and, off by default, the web UI, with its plain manifests in `deploy/manifests/`. [appbahn.cloud](https://appbahn.cloud/docs/how-to/install/) has the install guide, and [CHANGELOG.md](CHANGELOG.md) lists what each release adds.
 
 ## Building from source
 
@@ -26,7 +26,9 @@ pnpm install --frozen-lockfile
 
 `check.sh` runs every check a change passes: formatting, lints with no warnings, type checks, builds and tests. CI runs the same script.
 
-Each release also has static `appbahn` binaries for Linux on amd64 and arm64, with their `SHA256SUMS`.
+`release/image.sh` puts an image of the controller or the UI together from a static `appbahn` binary with [crane](https://github.com/google/go-containerregistry/tree/main/cmd/crane), with no Docker or Dockerfile, as each release does; `release/scan.sh` scans it with Trivy.
+
+Each release also has static `appbahn` binaries for Linux on amd64 and arm64, with their `SHA256SUMS`, and its images on GitHub's container registry, signed with cosign, with an SBOM and build provenance attached.
 
 ## Licence
 

@@ -6,7 +6,7 @@ AppBahn's design language in one package: Bauhaus engineering, functional and pr
 - `src/fonts.css`: Geist, Inter and JetBrains Mono, self-hosted; pages load nothing from another host.
 - `src/base.css`: the app's element and type rules. The site keeps Starlight's and maps the tokens onto Starlight's variables instead.
 - `src/assets/`: the mark (`favicon-192.png` doubles as the header mark) and the favicon set. Never recolour the mark.
-- `src/*.svelte`: primitives, added when a screen needs one: `Button`, `IconButton`, `Logo`, `EmptyState`.
+- `src/*.svelte`: primitives, added when a screen needs one: `Button`, `IconButton`, `Logo`, `EmptyState`, `Status`.
 
 ## Rules in short
 

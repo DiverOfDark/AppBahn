@@ -1,0 +1,10 @@
+# A large Postgres 16: three servers, with failover to a replica.
+apiVersion: templates.appbahn.cloud/v1
+kind: Postgres
+metadata:
+  name: ledger
+  namespace: payments
+spec:
+  size: large
+  storage: 200Gi
+  version: 16

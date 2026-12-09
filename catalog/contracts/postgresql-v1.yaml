@@ -1,0 +1,20 @@
+# A PostgreSQL database an app connects to. `uri` connects on its own;
+# `sslmode` and `ca.crt` say how to check the server's certificate.
+apiVersion: appbahn.cloud/v1alpha1
+kind: Contract
+metadata:
+  name: postgresql-v1
+spec:
+  description: A PostgreSQL database and the credentials of its owner.
+  keys:
+    - name: host
+    - name: port
+    - name: database
+    - name: username
+    - name: password
+      secret: true
+    - name: uri
+      secret: true
+    - name: sslmode
+    - name: version
+    - name: ca.crt

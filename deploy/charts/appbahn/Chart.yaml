@@ -1,0 +1,12 @@
+apiVersion: v2
+name: appbahn
+description: >-
+  AppBahn: the controller, which turns ResourceTemplates into kinds of their
+  own and renders their instances, and the optional web UI, where people sign
+  in with OpenID Connect and see the template catalog and their instances.
+type: application
+version: "0.0.3"
+appVersion: "0.0.3"
+home: https://appbahn.cloud
+sources:
+  - https://github.com/DiverOfDark/AppBahn

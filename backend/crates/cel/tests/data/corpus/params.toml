@@ -1,0 +1,183 @@
+# Reading a template's parameters: fields, nested objects, maps, defaults
+# through has(), and arithmetic on them.
+env = "postgres"
+
+[[case]]
+name = "an integer parameter"
+expr = "params.instances"
+type = "int"
+value = "3"
+
+[[case]]
+name = "a string parameter"
+expr = "params.version"
+type = "string"
+value = '"17"'
+
+[[case]]
+name = "a nested field"
+expr = "params.storage.size"
+type = "string"
+value = '"20Gi"'
+
+[[case]]
+name = "a number parameter is a double"
+expr = "params.ratio"
+type = "double"
+value = "0.75"
+
+[[case]]
+name = "a boolean in a nested object"
+expr = "params.backups.enabled"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "has() on a set field"
+expr = "has(params.database)"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "has() on an unset nested field"
+expr = "has(params.storage.class)"
+type = "bool"
+value = "false"
+
+[[case]]
+name = "a default through has()"
+expr = "has(params.storage.class) ? params.storage.class : 'standard'"
+type = "string"
+value = '"standard"'
+
+[[case]]
+name = "a map lookup"
+expr = "params.parameters['max_connections']"
+type = "string"
+value = '"200"'
+
+[[case]]
+name = "a map key test"
+expr = "'work_mem' in params.parameters"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "a missing map key with a default"
+expr = "'maintenance_work_mem' in params.parameters ? params.parameters['maintenance_work_mem'] : '64MB'"
+type = "string"
+value = '"64MB"'
+
+[[case]]
+name = "the size of a map"
+expr = "size(params.labels)"
+type = "int"
+value = "2"
+
+[[case]]
+name = "integer arithmetic"
+expr = "params.instances * 2 - 1"
+type = "int"
+value = "5"
+
+[[case]]
+name = "integer division and modulo"
+expr = "[params.backups.retentionDays / 4, params.backups.retentionDays % 4]"
+type = "list(int)"
+value = "[3, 2]"
+
+[[case]]
+name = "a double from an integer"
+expr = "double(params.instances) * params.ratio"
+type = "double"
+value = "2.25"
+
+[[case]]
+name = "an integer from a string"
+expr = "int(params.parameters['max_connections']) + 50"
+type = "int"
+value = "250"
+
+[[case]]
+name = "a conditional on a parameter"
+expr = "params.instances > 1 ? 'ha' : 'single'"
+type = "string"
+value = '"ha"'
+
+[[case]]
+name = "a size class to a number"
+expr = "{'small': 1, 'medium': 2, 'large': 4}[params.size]"
+type = "int"
+value = "2"
+
+[[case]]
+name = "a boolean combination"
+expr = "params.backups.enabled && params.backups.retentionDays >= 7 || params.instances == 1"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "an int-or-string parameter holding an int"
+expr = "params.exposedPort"
+type = "dyn"
+value = "5432"
+
+[[case]]
+name = "comparing an int-or-string parameter"
+expr = "type(params.exposedPort) == int ? params.exposedPort == 5432 : false"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "a date-time parameter is a timestamp"
+expr = "params.restoreFrom.pointInTime"
+type = "google.protobuf.Timestamp"
+value = 'timestamp("2026-11-30T23:00:00Z")'
+
+[[case]]
+name = "timestamp arithmetic"
+expr = "params.restoreFrom.pointInTime + duration('1h')"
+type = "google.protobuf.Timestamp"
+value = 'timestamp("2026-12-01T00:00:00Z")'
+
+[[case]]
+name = "a timestamp field"
+expr = "params.restoreFrom.pointInTime.getHours()"
+type = "int"
+value = "23"
+
+[[case]]
+name = "a duration parameter"
+expr = "params.maintenance.window"
+type = "google.protobuf.Duration"
+value = 'duration("5400s")'
+
+[[case]]
+name = "a duration in minutes"
+expr = "params.maintenance.window.getMinutes()"
+type = "int"
+value = "90"
+
+[[case]]
+name = "comparing durations"
+expr = "params.maintenance.window > duration('1h')"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "a list parameter's size"
+expr = "size(params.extensions)"
+type = "int"
+value = "3"
+
+[[case]]
+name = "a list index"
+expr = "params.extensions[0]"
+type = "string"
+value = '"pg_stat_statements"'
+
+[[case]]
+name = "membership in a list"
+expr = "'vector' in params.extensions"
+type = "bool"
+value = "true"

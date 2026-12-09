@@ -1,0 +1,83 @@
+# The parameter schema of a fixture `postgres` template, as a template would
+# declare it.
+type: object
+required: [instances, version, storage]
+properties:
+  instances:
+    type: integer
+    minimum: 1
+    maximum: 9
+  version:
+    type: string
+    enum: ["16", "17", "18"]
+  size:
+    type: string
+    enum: [small, medium, large]
+  storage:
+    type: object
+    properties:
+      size:
+        type: string
+      class:
+        type: string
+  database:
+    type: string
+    maxLength: 63
+  owner:
+    type: string
+    maxLength: 63
+  ratio:
+    type: number
+  backups:
+    type: object
+    properties:
+      enabled:
+        type: boolean
+      schedule:
+        type: string
+      retentionDays:
+        type: integer
+  extensions:
+    type: array
+    maxItems: 16
+    items:
+      type: string
+      maxLength: 63
+  parameters:
+    type: object
+    maxProperties: 32
+    additionalProperties:
+      type: string
+      maxLength: 256
+  labels:
+    type: object
+    maxProperties: 16
+    additionalProperties:
+      type: string
+      maxLength: 63
+  exposedPort:
+    x-kubernetes-int-or-string: true
+  allowedSources:
+    type: array
+    maxItems: 8
+    items:
+      type: string
+      maxLength: 64
+  restoreFrom:
+    type: object
+    properties:
+      cluster:
+        type: string
+      pointInTime:
+        type: string
+        format: date-time
+  maintenance:
+    type: object
+    properties:
+      window:
+        type: string
+        format: duration
+  homepage:
+    type: string
+  minVersion:
+    type: string

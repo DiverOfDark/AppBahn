@@ -1,0 +1,12 @@
+# The environments the corpus checks against: each variable's type comes from
+# a CRD (an object of its kind) or an OpenAPI schema (a template's parameters).
+
+[postgres]
+bindings = "fixtures/postgres.yaml"
+vars.params.schema = "fixtures/postgres-params.yaml"
+vars.db.crd = "schemas/cnpg-1.30.2-clusters.yaml"
+
+[cache]
+bindings = "fixtures/cache.yaml"
+vars.params.schema = "fixtures/cache-params.yaml"
+vars.vk.crd = "schemas/valkey-0.10.0-valkeyclusters.yaml"

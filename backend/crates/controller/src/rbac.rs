@@ -1,0 +1,144 @@
+//! The built-in roles and the rules each generated kind adds to them.
+//!
+//! The built-in `viewer`, `developer` and `maintainer` ClusterRoles hold no
+//! rules of their own: they aggregate every ClusterRole labelled for them.
+//! Each generated kind gets two such ClusterRoles, one to read its instances
+//! and one to change them, so a binding to a built-in role made before a kind
+//! existed covers that kind as soon as it is generated. The reading role also
+//! joins the UI's read-only role.
+
+use appbahn_api::{AGGREGATE_TO_UI, CrdIdentity, MANAGED_BY, MANAGER};
+use k8s_openapi::api::rbac::v1::ClusterRole;
+use serde_json::{Value, json};
+
+use appbahn_template::objects::labels;
+
+/// The built-in roles, from least to most access.
+pub const BUILT_IN: [&str; 3] = ["viewer", "developer", "maintainer"];
+
+/// The label that aggregates a ClusterRole into the built-in role `role`.
+pub fn aggregate_label(role: &str) -> String {
+    format!("rbac.appbahn.cloud/aggregate-to-{role}")
+}
+
+/// The three built-in ClusterRoles, each aggregating the rules labelled for
+/// it.
+pub fn built_in() -> Vec<ClusterRole> {
+    BUILT_IN
+        .iter()
+        .map(|role| {
+            cluster_role(json!({
+                "metadata": {
+                    "name": role,
+                    "labels": {MANAGED_BY: MANAGER},
+                },
+                "aggregationRule": {"clusterRoleSelectors": [
+                    {"matchLabels": {aggregate_label(role): "true"}},
+                ]},
+            }))
+        })
+        .collect()
+}
+
+/// The two ClusterRoles of a generated kind: reading its instances, for all
+/// three built-in roles and the UI, and changing them, for `developer` and
+/// `maintainer`.
+pub fn for_kind(template: &str, crd: &CrdIdentity) -> Vec<ClusterRole> {
+    let rule = |verbs: &[&str]| {
+        json!([{
+            "apiGroups": [crd.group],
+            "resources": [crd.plural],
+            "verbs": verbs,
+        }])
+    };
+    let role = |suffix: &str, roles: &[&str], rules: Value| {
+        let mut meta_labels = labels(template);
+        for r in roles {
+            meta_labels[aggregate_label(r)] = json!("true");
+        }
+        if suffix == "view" {
+            meta_labels[AGGREGATE_TO_UI] = json!("true");
+        }
+        cluster_role(json!({
+            "metadata": {
+                "name": format!("appbahn:{}:{suffix}", crd.crd_name()),
+                "labels": meta_labels,
+            },
+            "rules": rules,
+        }))
+    };
+    vec![
+        role("view", &BUILT_IN, rule(&["get", "list", "watch"])),
+        role(
+            "edit",
+            &["developer", "maintainer"],
+            rule(&["create", "update", "patch", "delete", "deletecollection"]),
+        ),
+    ]
+}
+
+fn cluster_role(mut value: Value) -> ClusterRole {
+    value["apiVersion"] = json!("rbac.authorization.k8s.io/v1");
+    value["kind"] = json!("ClusterRole");
+    serde_json::from_value(value).expect("the role matches the ClusterRole type")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_built_in_roles_only_aggregate() {
+        let roles = built_in();
+        let names: Vec<_> = roles
+            .iter()
+            .filter_map(|r| r.metadata.name.as_deref())
+            .collect();
+        assert_eq!(names, BUILT_IN);
+        for role in &roles {
+            assert!(role.rules.is_none());
+            let selectors = &role
+                .aggregation_rule
+                .as_ref()
+                .expect("aggregation")
+                .cluster_role_selectors;
+            assert_eq!(selectors.as_ref().map(Vec::len), Some(1));
+        }
+    }
+
+    #[test]
+    fn a_kind_is_readable_by_all_and_changeable_by_developers_and_maintainers() {
+        let crd = CrdIdentity {
+            group: "templates.appbahn.cloud".into(),
+            kind: "Store".into(),
+            plural: "stores".into(),
+            version: "v1".into(),
+        };
+        let roles = for_kind("store", &crd);
+        let aggregated = |role: &ClusterRole| -> Vec<String> {
+            let labels = role.metadata.labels.clone().unwrap_or_default();
+            BUILT_IN
+                .iter()
+                .filter(|r| labels.get(&aggregate_label(r)).map(String::as_str) == Some("true"))
+                .map(|r| (*r).to_owned())
+                .collect()
+        };
+        assert_eq!(
+            roles[0].metadata.name.as_deref(),
+            Some("appbahn:stores.templates.appbahn.cloud:view")
+        );
+        assert_eq!(aggregated(&roles[0]), BUILT_IN);
+        assert_eq!(aggregated(&roles[1]), ["developer", "maintainer"]);
+        let to_ui = |role: &ClusterRole| {
+            role.metadata
+                .labels
+                .as_ref()
+                .is_some_and(|l| l.get(AGGREGATE_TO_UI).map(String::as_str) == Some("true"))
+        };
+        assert!(to_ui(&roles[0]));
+        assert!(!to_ui(&roles[1]));
+        let rule = &roles[1].rules.as_ref().expect("rules")[0];
+        assert_eq!(rule.resources, Some(vec!["stores".to_owned()]));
+        assert!(rule.verbs.contains(&"delete".to_owned()));
+    }
+}

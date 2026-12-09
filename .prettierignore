@@ -4,3 +4,6 @@ dist
 pnpm-lock.yaml
 test-results
 playwright-report
+# Generated from the backend: by serde_json and openapi-typescript.
+frontend/src/lib/api/openapi.json
+frontend/src/lib/api/schema.d.ts

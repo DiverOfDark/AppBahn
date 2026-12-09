@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/appbahn"]
+members = ["crates/api", "crates/appbahn", "crates/cel", "crates/controller", "crates/template", "crates/ui", "crates/cel/wasm", "vendor/cel-core"]
 
 [workspace.package]
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 rust-version = "1.100"
 license = "Elastic-2.0"
@@ -14,3 +14,17 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
+
+# The CEL engine recurses once per level of an expression's nesting, and
+# unoptimised frames are large: at the deepest nesting it takes, the dev
+# profile would need nearly a test thread's 2 MiB of stack.
+[profile.dev.package.cel-core-nodeve]
+opt-level = 1
+
+# The CEL engine's WebAssembly test compiles the module with wasmtime's
+# cranelift; unoptimised, that takes minutes.
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 2

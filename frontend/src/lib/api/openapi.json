@@ -1,0 +1,970 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "AppBahn UI",
+    "description": "The API of AppBahn's web UI backend, for the web app built with it. It is private to the UI: its paths and types may change in any release.",
+    "license": {
+      "name": "Elastic-2.0",
+      "identifier": "Elastic-2.0"
+    },
+    "version": "private"
+  },
+  "paths": {
+    "/api/catalog": {
+      "get": {
+        "summary": "The catalog as the person may see it.",
+        "operationId": "get_catalog",
+        "responses": {
+          "200": {
+            "description": "The catalog as the person may see it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Catalog"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/instances": {
+      "get": {
+        "summary": "A namespace's instances as the person may see them.",
+        "operationId": "get_instances",
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "query",
+            "description": "A namespace's name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The namespace's instances as the person may see them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Instances"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No namespace, or not a namespace's name.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me": {
+      "get": {
+        "summary": "The person signed in.",
+        "operationId": "me",
+        "responses": {
+          "200": {
+            "description": "The person signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/secret": {
+      "get": {
+        "summary": "One key of a Secret, read from the API server with the person's own\ntoken, so their RBAC decides; never cached, never logged.",
+        "operationId": "reveal",
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "query",
+            "description": "The Secret's namespace.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "The Secret's name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "description": "The key whose value to read.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The value, decoded; never cached.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`."
+              }
+            },
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, or names no namespace or Secret.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The API server's message: the person may not read the Secret. Any other error status of the API server comes the same way.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such Secret, or it has no such key.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The API server cannot be reached.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/templates/{name}/manifest": {
+      "get": {
+        "summary": "The template as the API server returns it to the person, in YAML: read\nwith their own token, so their RBAC decides.",
+        "operationId": "manifest",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The template's name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The template in YAML, without its managed fields.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The API server's message: the person may not read the template. Any other error status of the API server comes the same way.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The API server's message: no such template.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The template cannot be written as YAML.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The API server cannot be reached.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/watch": {
+      "get": {
+        "summary": "The live catalog, and with `?namespace=` that namespace's instances: a\nmessage with each on connecting and after every change the person may\nsee.",
+        "operationId": "watch",
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "query",
+            "description": "A namespace's name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "The websocket. Each text message is an `Update`: the catalog on connecting and after it changes, and with a namespace that namespace's instances likewise. It closes with code 4401 when the session expires."
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a websocket handshake, or not a namespace's name.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The handshake comes from another origin than the UI's."
+          }
+        }
+      }
+    },
+    "/auth/callback": {
+      "get": {
+        "summary": "Finishes signing in: on success, sets the session cookie.",
+        "operationId": "callback",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "description": "The authorization code to exchange for an ID token.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "The sign-in attempt's state.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "The provider's error, when it refused the sign-in.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error_description",
+            "in": "query",
+            "description": "The provider's description of its error.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Signed in: back to the path the sign-in started from, with the session cookie. Failed: to the signed-out page, with why in its `error` parameter.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/login": {
+      "get": {
+        "summary": "Starts signing in: sends the browser to the identity provider, which\nsends it back to `/auth/callback`.",
+        "operationId": "login",
+        "parameters": [
+          {
+            "name": "return",
+            "in": "query",
+            "description": "The path to return to after signing in; `/` without one.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "To the identity provider, with the sign-in attempt in a cookie.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "303": {
+            "description": "To the signed-out page, when the identity provider cannot be reached.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "summary": "Signs out: clears the session cookie.",
+        "operationId": "logout",
+        "responses": {
+          "303": {
+            "description": "To the signed-out page, with the session cookie cleared.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request comes from another origin than the UI's."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Catalog": {
+        "type": "object",
+        "description": "What the catalog screen shows.",
+        "required": [
+          "templates"
+        ],
+        "properties": {
+          "denied": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Denied",
+                "description": "The permission the person lacks, when they may not see templates."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "orphans": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Orphan"
+            },
+            "description": "The generated kinds no template generates any more."
+          },
+          "templates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogEntry"
+            }
+          }
+        }
+      },
+      "CatalogEntry": {
+        "type": "object",
+        "description": "One template.",
+        "required": [
+          "name",
+          "kind",
+          "group",
+          "templateVersion",
+          "status",
+          "requirements"
+        ],
+        "properties": {
+          "group": {
+            "type": "string",
+            "description": "The generated kind's group."
+          },
+          "installHint": {
+            "type": "string",
+            "description": "How to install the operators the template requires."
+          },
+          "kind": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "description": "The reason of the `Accepted` condition, such as `Conflict`."
+          },
+          "requiredCRDs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The CRDs the template requires, such as\n`Cluster (postgresql.cnpg.io/v1)`."
+          },
+          "requirements": {
+            "$ref": "#/components/schemas/Requirements",
+            "description": "Whether the CRDs the template requires are installed."
+          },
+          "requirementsMessage": {
+            "type": "string",
+            "description": "The message of the `RequirementsMet` condition, naming the missing\nCRDs."
+          },
+          "status": {
+            "$ref": "#/components/schemas/TemplateStatus"
+          },
+          "templateVersion": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogUpdate": {
+        "type": "object",
+        "description": "The catalog, on connecting and after it changed.",
+        "required": [
+          "catalog"
+        ],
+        "properties": {
+          "catalog": {
+            "$ref": "#/components/schemas/Catalog"
+          }
+        }
+      },
+      "Condition": {
+        "type": "object",
+        "description": "A condition of an instance's status.",
+        "required": [
+          "type",
+          "status",
+          "reason",
+          "message",
+          "lastTransitionTime"
+        ],
+        "properties": {
+          "lastTransitionTime": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      },
+      "Denied": {
+        "type": "object",
+        "description": "A missing permission, named.",
+        "required": [
+          "permission"
+        ],
+        "properties": {
+          "permission": {
+            "type": "string",
+            "description": "Such as `list resourcetemplates.appbahn.cloud`."
+          },
+          "reason": {
+            "type": "string",
+            "description": "The authorizer's reason or the review's error, when there is one."
+          }
+        }
+      },
+      "Instance": {
+        "type": "object",
+        "description": "One instance.",
+        "required": [
+          "name",
+          "kind",
+          "crd",
+          "template",
+          "templateVersion",
+          "state",
+          "created",
+          "generation",
+          "observedGeneration",
+          "conditions",
+          "objects",
+          "outputs"
+        ],
+        "properties": {
+          "bindingSecret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Secret holding the outputs."
+          },
+          "conditions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Condition"
+            }
+          },
+          "crd": {
+            "type": "string",
+            "description": "The kind's CRD name, `<plural>.<group>`."
+          },
+          "created": {
+            "type": "string",
+            "description": "When it was created, in RFC 3339."
+          },
+          "generation": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Its `metadata.generation`; null when it has none."
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RenderedObject"
+            },
+            "description": "The objects it rendered: kind, name, manifest id and, for a manifest\nwith `forEach`, the key of the item."
+          },
+          "observedGeneration": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The generation the controller last reported on; null until then."
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OutputStatus"
+            },
+            "description": "Its outputs, with the values of those that are not secret."
+          },
+          "reveal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Reveal",
+                "description": "Whether the person may read the secret outputs, when it has some."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/InstanceState"
+          },
+          "template": {
+            "type": "string",
+            "description": "The template the kind comes from."
+          },
+          "templateVersion": {
+            "type": "string",
+            "description": "The template version that last rendered it, empty until then."
+          }
+        }
+      },
+      "InstanceState": {
+        "type": "string",
+        "description": "Where an instance is, from its conditions.",
+        "enum": [
+          "ready",
+          "rendered",
+          "waiting",
+          "failed",
+          "pending"
+        ]
+      },
+      "Instances": {
+        "type": "object",
+        "description": "What the instance list shows.",
+        "required": [
+          "namespace",
+          "namespaces",
+          "instances"
+        ],
+        "properties": {
+          "denied": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The permissions the person lacks to see some kinds here, such as\n`list stores.templates.example.com in shop`."
+          },
+          "instances": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Instance"
+            }
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "namespaces": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The namespaces the picker offers: every namespace, when the person\nmay list them, else none."
+          }
+        }
+      },
+      "InstancesUpdate": {
+        "type": "object",
+        "description": "The namespace's instances, on connecting and after they changed.",
+        "required": [
+          "instances"
+        ],
+        "properties": {
+          "instances": {
+            "$ref": "#/components/schemas/Instances"
+          }
+        }
+      },
+      "Me": {
+        "type": "object",
+        "description": "The person signed in.",
+        "required": [
+          "name",
+          "username",
+          "groups"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The groups the API server knows them in."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name the top bar shows."
+          },
+          "username": {
+            "type": "string",
+            "description": "The user the API server knows them as."
+          }
+        }
+      },
+      "Orphan": {
+        "type": "object",
+        "description": "A generated kind no template generates any more: its CRD stays, with\nits instances, until it is removed.",
+        "required": [
+          "crdName",
+          "kind",
+          "group",
+          "template",
+          "instances"
+        ],
+        "properties": {
+          "crdName": {
+            "type": "string",
+            "description": "The CRD's name, `<plural>.<group>`."
+          },
+          "group": {
+            "type": "string"
+          },
+          "instances": {
+            "type": "integer",
+            "description": "How many instances it has, in every namespace.",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string"
+          },
+          "template": {
+            "type": "string",
+            "description": "The template that generated it."
+          }
+        }
+      },
+      "OutputStatus": {
+        "type": "object",
+        "description": "One output as an instance's status lists it: its key, whether it is\nsecret, and the value of one that is not. A secret value is only ever in\nthe binding Secret.",
+        "required": [
+          "name",
+          "secret"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The key, such as `host`."
+          },
+          "secret": {
+            "type": "boolean",
+            "description": "Whether the value is secret."
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The value, for a key that is not secret."
+          }
+        }
+      },
+      "RenderedObject": {
+        "type": "object",
+        "description": "An object an instance rendered and applied, as its status lists it.",
+        "required": [
+          "apiVersion",
+          "kind",
+          "name",
+          "manifest"
+        ],
+        "properties": {
+          "apiVersion": {
+            "type": "string",
+            "description": "Its `apiVersion`, such as `v1` or `apps/v1`."
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The key of its item, for a manifest with `forEach`."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Its kind, such as `ConfigMap`."
+          },
+          "manifest": {
+            "type": "string",
+            "description": "The id of the manifest it was rendered from."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name, in the instance's namespace."
+          }
+        }
+      },
+      "Requirements": {
+        "type": "string",
+        "description": "Whether the controller found every CRD the template requires installed.",
+        "enum": [
+          "met",
+          "missing",
+          "unknown"
+        ]
+      },
+      "Reveal": {
+        "type": "object",
+        "description": "Whether the person may reveal an instance's secret outputs: read its\nbinding Secret.",
+        "required": [
+          "allowed",
+          "permission"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "permission": {
+            "type": "string",
+            "description": "The permission it takes, such as `get secrets/shop-db-toy-binding in shop`."
+          }
+        }
+      },
+      "TemplateStatus": {
+        "type": "string",
+        "description": "Whether the controller accepted the template's current generation.",
+        "enum": [
+          "accepted",
+          "rejected",
+          "pending"
+        ]
+      },
+      "Update": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CatalogUpdate"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "catalog"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/InstancesUpdate"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "instances"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "description": "A message of the websocket; its `type` names its kind, so later screens\nadd their own."
+      }
+    }
+  }
+}

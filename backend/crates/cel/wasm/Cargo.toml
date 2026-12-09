@@ -1,0 +1,31 @@
+# The engine built for wasm32-unknown-unknown, the target the web console runs.
+[package]
+name = "appbahn-cel-wasm"
+description = "AppBahn's CEL engine as a WebAssembly module that needs no host imports."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+appbahn-cel = { path = ".." }
+serde_json = "1.0.154"
+
+[dev-dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde-saphyr = { version = "2.2.0", default-features = false, features = ["deserialize"] }
+toml = "1.2.3"
+wasmtime = { version = "51.0.0", default-features = false, features = ["cranelift", "runtime"] }
+
+[lints.rust]
+# The exports take the host's buffers as raw pointers: WebAssembly has no
+# other way to pass bytes. The engine itself stays safe code.
+unsafe_code = "allow"
+missing_docs = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }

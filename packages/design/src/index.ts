@@ -4,3 +4,4 @@ export { default as Button } from "./Button.svelte";
 export { default as EmptyState } from "./EmptyState.svelte";
 export { default as IconButton } from "./IconButton.svelte";
 export { default as Logo } from "./Logo.svelte";
+export { default as Status, type StatusKind } from "./Status.svelte";

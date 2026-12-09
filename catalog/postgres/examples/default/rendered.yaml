@@ -1,0 +1,58 @@
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  annotations:
+    appbahn.cloud/manifest: db
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: postgres
+  name: orders-db
+  namespace: shop
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: Postgres
+    name: orders-db
+spec:
+  imageName: >-
+    ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie@sha256:642f8994614f9cd395c59d29092d2c4b6e8d36694b27c76f16a3a5fecfb0343d
+  instances: 1
+  resources:
+    limits:
+      memory: 512Mi
+    requests:
+      cpu: 250m
+      memory: 512Mi
+  storage:
+    size: 10Gi
+---
+apiVersion: v1
+data:
+  ca.crt: <masked>
+  database: <masked>
+  host: b3JkZXJzLWRiLXJ3
+  password: <masked>
+  port: NTQzMg==
+  sslmode: cmVxdWlyZQ==
+  type: cG9zdGdyZXNxbA==
+  uri: <masked>
+  username: <masked>
+  version: MTg=
+kind: Secret
+metadata:
+  annotations:
+    appbahn.cloud/contract: postgresql/v1
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: postgres
+  name: orders-db-postgresql-binding
+  namespace: shop
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: Postgres
+    name: orders-db
+type: servicebinding.io/postgresql

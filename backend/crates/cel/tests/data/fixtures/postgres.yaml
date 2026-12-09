@@ -1,0 +1,78 @@
+# The values the `postgres` environment's variables have in the corpus.
+params:
+  instances: 3
+  version: "17"
+  size: medium
+  storage:
+    size: 20Gi
+  database: orders
+  owner: orders_app
+  ratio: 0.75
+  backups:
+    enabled: true
+    schedule: "0 0 3 * * *"
+    retentionDays: 14
+  extensions: [pg_stat_statements, pgcrypto, vector]
+  parameters:
+    max_connections: "200"
+    shared_buffers: 512MB
+    work_mem: 8MB
+  labels:
+    team: shop
+    tier: backend
+  exposedPort: 5432
+  allowedSources: [10.0.0.0/8, 192.168.1.0/24]
+  restoreFrom:
+    cluster: orders-old
+    pointInTime: "2026-11-30T23:00:00Z"
+  maintenance:
+    window: 1h30m
+  homepage: https://orders.example.com:8443/admin?tab=db&tab=users
+  minVersion: 1.4.0
+db:
+  apiVersion: postgresql.cnpg.io/v1
+  kind: Cluster
+  metadata:
+    name: orders-db
+  spec:
+    instances: 3
+    imageName: ghcr.io/cloudnative-pg/postgresql:17.2
+    storage:
+      size: 20Gi
+    resources:
+      requests:
+        cpu: 500m
+        memory: 1Gi
+      limits:
+        memory: 2Gi
+    postgresql:
+      parameters:
+        max_connections: "200"
+    bootstrap:
+      initdb:
+        database: orders
+        owner: orders_app
+  status:
+    phase: Cluster in healthy state
+    instances: 3
+    readyInstances: 2
+    currentPrimary: orders-db-1
+    writeService: orders-db-rw
+    readService: orders-db-ro
+    instanceNames: [orders-db-1, orders-db-2, orders-db-3]
+    healthyPVC: [orders-db-1, orders-db-2, orders-db-3]
+    timelineID: 2
+    certificates:
+      expirations:
+        orders-db-ca: 2027-02-28 10:00:00 +0000 UTC
+    conditions:
+      - type: Ready
+        status: "False"
+        reason: InstancesNotReady
+        message: 2 of 3 instances are ready
+        lastTransitionTime: "2026-12-01T08:00:00Z"
+      - type: ContinuousArchiving
+        status: "True"
+        reason: ContinuousArchivingSuccess
+        message: Continuous archiving is working
+        lastTransitionTime: "2026-11-30T12:00:00Z"

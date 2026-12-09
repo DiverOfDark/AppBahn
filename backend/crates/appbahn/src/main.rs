@@ -1,8 +1,186 @@
-//! AppBahn entrypoint. For now it only reports its version.
+//! AppBahn's entrypoint.
+//!
+//! - `appbahn controller` runs the controller against the cluster of the
+//!   current kubeconfig, or the one it runs in.
+//! - `appbahn manifests` prints, as YAML, the cluster-wide objects the
+//!   controller needs: the `ResourceTemplate` CRD and the built-in roles.
+//! - `appbahn ui` serves the web UI; its settings come from the environment
+//!   (`APPBAHN_UI_*`, `APPBAHN_OIDC_*`).
+//! - `appbahn manifests ui [--namespace <namespace>]` prints the UI's
+//!   ServiceAccount and its read-only roles.
+//! - `appbahn render <template> <instance>` prints, as YAML and without a
+//!   cluster, the objects the controller would apply for an instance.
+//! - `appbahn lint <files>…` runs the controller's checks on templates.
+//! - `appbahn --version` prints the version.
 
-fn main() {
-    match std::env::args().nth(1).as_deref() {
-        Some("--version" | "-V") => println!("appbahn {}", env!("CARGO_PKG_VERSION")),
-        _ => println!("appbahn {}: nothing to run yet", env!("CARGO_PKG_VERSION")),
+mod documents;
+mod lint;
+mod render;
+
+use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+
+/// AppBahn: templates in, running backing services out.
+#[derive(Debug, Parser)]
+#[command(name = "appbahn", version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Runs the controller against the cluster of the current kubeconfig, or
+    /// the one it runs in.
+    Controller,
+    /// Serves the web UI; its settings come from the environment.
+    Ui,
+    /// Prints, as YAML, the cluster-wide objects the controller needs.
+    Manifests {
+        #[command(subcommand)]
+        of: Option<Manifests>,
+    },
+    /// Prints, as YAML and without a cluster, the objects the controller
+    /// would apply for an instance of a template.
+    Render {
+        /// A YAML file with the ResourceTemplate, and maybe the Contracts it
+        /// provides.
+        template: PathBuf,
+        /// A YAML file with one instance of the template's kind.
+        instance: PathBuf,
+        /// A YAML file of objects as the cluster has them, one document per
+        /// object: the rendered objects with the fields the cluster sets,
+        /// such as their status, and the Secrets that secret() reads.
+        #[arg(long, value_name = "FILE")]
+        fixtures: Option<PathBuf>,
+        /// A YAML file with Contracts the template provides; repeatable.
+        #[arg(long = "contracts", value_name = "FILE")]
+        contracts: Vec<PathBuf>,
+        /// Prints the secret values of the binding Secret instead of masking
+        /// them.
+        #[arg(long)]
+        show_secrets: bool,
+    },
+    /// Checks templates as the controller does: prints each fault as
+    /// <file>:<line>:<column>: <message> and exits 1 when there is one.
+    Lint {
+        /// YAML files with ResourceTemplates, and the Contracts they provide.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum Manifests {
+    /// Prints the UI's ServiceAccount and its read-only roles.
+    Ui {
+        /// The namespace the UI runs in.
+        #[arg(long, default_value = appbahn_ui::rbac::NAMESPACE)]
+        namespace: String,
+    },
+}
+
+fn main() -> ExitCode {
+    match Cli::parse().command {
+        Command::Controller => serve("the controller", appbahn_controller::start()),
+        Command::Ui => serve("the UI", appbahn_ui::start()),
+        Command::Manifests { of: None } => print(&appbahn_controller::manifests()),
+        Command::Manifests {
+            of: Some(Manifests::Ui { namespace }),
+        } => print(&appbahn_ui::rbac::manifests(&namespace)),
+        Command::Render {
+            template,
+            instance,
+            fixtures,
+            contracts,
+            show_secrets,
+        } => render(&render::Request {
+            template,
+            instance,
+            fixtures,
+            contracts,
+            show_secrets,
+        }),
+        Command::Lint { files } => {
+            let faults = lint::lint(&files);
+            let mut out = std::io::stdout().lock();
+            for fault in &faults {
+                let _ = writeln!(out, "{fault}");
+            }
+            if faults.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+    }
+}
+
+fn render(request: &render::Request) -> ExitCode {
+    let rendering = match render::render(request) {
+        Ok(rendering) => rendering,
+        Err(fault) => {
+            println!("{fault}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let printed = print(&rendering.objects);
+    for note in &rendering.notes {
+        eprintln!("appbahn: {note}");
+    }
+    if rendering.waiting {
+        eprintln!(
+            "appbahn: give what the cluster would set, such as an object's status or a Secret that secret() reads, in a file of fixtures: --fixtures <file>"
+        );
+    }
+    if rendering.failed {
+        ExitCode::FAILURE
+    } else {
+        printed
+    }
+}
+
+fn print(objects: &[serde_json::Value]) -> ExitCode {
+    let mut out = std::io::stdout().lock();
+    for object in objects {
+        let written = serde_saphyr::to_string(object)
+            .map_err(|e| e.to_string())
+            .and_then(|yaml| write!(out, "---\n{yaml}").map_err(|e| e.to_string()));
+        if let Err(e) = written {
+            eprintln!("appbahn: cannot write the objects: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// Runs a server until it stops, logging to stderr.
+fn serve<E: std::fmt::Display>(
+    what: &str,
+    server: impl std::future::Future<Output = Result<(), E>>,
+) -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .init();
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("appbahn: cannot start the runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(server) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("appbahn: {what} stopped: {e}");
+            ExitCode::FAILURE
+        }
     }
 }

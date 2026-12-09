@@ -1,0 +1,19 @@
+[package]
+name = "appbahn-template"
+description = "AppBahn's templates without a cluster: the check a template passes, and rendering an instance into the objects to apply."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+appbahn-api = { path = "../api" }
+appbahn-cel = { path = "../cel" }
+base64 = "0.23.1"
+serde_json = "1.0.154"
+
+[dev-dependencies]

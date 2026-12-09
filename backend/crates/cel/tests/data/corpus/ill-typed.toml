@@ -1,0 +1,160 @@
+# Expressions the checker must reject, each with text its error must
+# contain: the field, function or operator at fault.
+env = "postgres"
+
+[[case]]
+name = "a parameter the schema does not have"
+expr = "params.instanceCount"
+error = "instanceCount"
+
+[[case]]
+name = "a nested field the schema does not have"
+expr = "params.storage.sizeGi"
+error = "sizeGi"
+
+[[case]]
+name = "a status field the CRD does not have"
+expr = "db.status.readyReplicas >= 1"
+error = "readyReplicas"
+
+[[case]]
+name = "a spec field the CRD does not have"
+expr = "db.spec.replicas"
+error = "replicas"
+
+[[case]]
+name = "a field of a list item the CRD does not have"
+expr = "db.status.conditions.exists(c, c.state == 'Ready')"
+error = "state"
+
+[[case]]
+name = "metadata beyond name and generateName"
+expr = "db.metadata.labels"
+error = "labels"
+
+[[case]]
+name = "an undeclared variable"
+expr = "cluster.status.phase"
+error = "cluster"
+
+[[case]]
+name = "int plus string"
+expr = "params.instances + params.version"
+error = "+"
+
+[[case]]
+name = "string plus int"
+expr = "db.metadata.name + params.instances"
+error = "+"
+
+[[case]]
+name = "comparing an int with a string"
+expr = "params.instances > params.version"
+error = ">"
+
+[[case]]
+name = "int times double"
+expr = "params.instances * params.ratio"
+error = "*"
+
+[[case]]
+name = "a string where a bool is needed"
+expr = "params.database ? 1 : 2"
+error = "bool"
+
+[[case]]
+name = "logical and of a string"
+expr = "params.backups.enabled && params.owner"
+error = "&&"
+
+[[case]]
+name = "an unknown function"
+expr = "toUpper(params.database)"
+error = "toUpper"
+
+[[case]]
+name = "an unknown method"
+expr = "params.database.toUpperCase()"
+error = "toUpperCase"
+
+[[case]]
+name = "a method on the wrong type"
+expr = "params.instances.startsWith('3')"
+error = "startsWith"
+
+[[case]]
+name = "the wrong argument type"
+expr = "params.database.startsWith(1)"
+error = "startsWith"
+
+[[case]]
+name = "the wrong number of arguments"
+expr = "params.database.substring()"
+error = "substring"
+
+[[case]]
+name = "indexing a string"
+expr = "params.database[0]"
+error = "[_]"
+
+[[case]]
+name = "a map indexed by an int"
+expr = "params.labels[1]"
+error = "[_]"
+
+[[case]]
+name = "a list indexed by a string"
+expr = "params.extensions['first']"
+error = "[_]"
+
+[[case]]
+name = "size of an int"
+expr = "size(params.instances)"
+error = "size"
+
+[[case]]
+name = "a macro over an int"
+expr = "params.instances.all(i, i > 0)"
+error = "all"
+
+[[case]]
+name = "a macro predicate that is not a bool"
+expr = "params.extensions.filter(e, e.size())"
+error = "bool"
+
+[[case]]
+name = "a list of mixed types used as strings"
+expr = "params.extensions.map(e, e.size()).join(',')"
+error = "join"
+
+[[case]]
+name = "a timestamp plus a timestamp"
+expr = "params.restoreFrom.pointInTime + params.restoreFrom.pointInTime"
+error = "+"
+
+[[case]]
+name = "a duration compared with an int"
+expr = "params.maintenance.window > 60"
+error = ">"
+
+[[case]]
+name = "a string where a quantity is expected"
+expr = "quantity(params.storage.size).isGreaterThan('10Gi')"
+library = "quantity"
+error = "isGreaterThan"
+
+[[case]]
+name = "a quantity compared with a string"
+expr = "quantity(params.storage.size) == '20Gi'"
+library = "quantity"
+error = "=="
+
+[[case]]
+name = "a field of the cache's object in the postgres environment"
+expr = "vk.status.state"
+error = "vk"
+
+[[case]]
+name = "a has() on a non-field"
+expr = "has(params)"
+error = "has"

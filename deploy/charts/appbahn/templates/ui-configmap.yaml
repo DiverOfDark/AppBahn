@@ -1,0 +1,33 @@
+{{- if .Values.ui.enabled }}
+# The UI's settings, read from its environment.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: appbahn-ui
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "appbahn.ui.labels" . | nindent 4 }}
+data:
+  APPBAHN_UI_URL: {{ required "ui.url is required" .Values.ui.url | quote }}
+  APPBAHN_UI_LISTEN: {{ printf "0.0.0.0:%v" .Values.ui.port | quote }}
+  APPBAHN_OIDC_ISSUER: {{ required "ui.oidc.issuer is required" .Values.ui.oidc.issuer | quote }}
+  APPBAHN_OIDC_CLIENT_ID: {{ required "ui.oidc.clientId is required" .Values.ui.oidc.clientId | quote }}
+  APPBAHN_OIDC_SCOPES: {{ .Values.ui.oidc.scopes | quote }}
+  RUST_LOG: {{ .Values.ui.logLevel | quote }}
+  {{- if .Values.ui.oidc.ca }}
+  APPBAHN_OIDC_CA_FILE: /etc/appbahn-ui/oidc/ca.pem
+  {{- end }}
+{{- if .Values.ui.oidc.ca }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: appbahn-ui-oidc-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "appbahn.ui.labels" . | nindent 4 }}
+data:
+  ca.pem: |
+    {{- .Values.ui.oidc.ca | nindent 4 }}
+{{- end }}
+{{- end }}

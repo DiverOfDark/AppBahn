@@ -1,4 +1,7 @@
 [toolchain]
 channel = "1.100.0"
-components = ["rustfmt", "clippy"]
+# llvm-tools-preview measures the tests' coverage.
+components = ["rustfmt", "clippy", "llvm-tools-preview"]
+# The CEL engine also builds for the browser.
+targets = ["wasm32-unknown-unknown"]
 profile = "minimal"

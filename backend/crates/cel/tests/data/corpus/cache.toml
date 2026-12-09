@@ -1,0 +1,44 @@
+# The `cache` template's environment: a Valkey cluster's spec and status.
+env = "cache"
+
+[[case]]
+name = "shards from the parameters"
+expr = "params.shards * (1 + params.replicasPerShard)"
+type = "int"
+value = "6"
+
+[[case]]
+name = "the cluster is ready"
+expr = "vk.status.state == 'Ready' && vk.status.readyShards == vk.spec.shards"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "a config map entry with a dash"
+expr = "vk.spec.config['maxmemory-policy']"
+type = "string"
+value = '"allkeys-lru"'
+
+[[case]]
+name = "an int-or-string size"
+expr = "vk.spec.persistence.size"
+type = "dyn"
+value = '"5Gi"'
+
+[[case]]
+name = "a condition's observed generation"
+expr = "vk.status.conditions[0].observedGeneration"
+type = "int"
+value = "4"
+
+[[case]]
+name = "the persistence switch"
+expr = "params.persistence ? {'size': params.size} : {}"
+type = "map(string, dyn)"
+value = '{"size": "5Gi"}'
+
+[[case]]
+name = "the object's name for the service host"
+expr = "vk.metadata.name + '.' + 'shop.svc'"
+type = "string"
+value = '"sessions.shop.svc"'

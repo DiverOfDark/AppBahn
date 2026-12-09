@@ -1,0 +1,10 @@
+# Exceptions to the scan every release's images pass: a critical
+# vulnerability with a fixed version stops the release unless it is listed
+# here, with the reason and an expiry date (expired_at) after which it stops
+# the release again. An entry without an expiry date fails the scan.
+#
+# vulnerabilities:
+#   - id: CVE-2026-12345
+#     statement: Not reachable: the vulnerable function is never called.
+#     expired_at: 2027-01-31
+vulnerabilities: []

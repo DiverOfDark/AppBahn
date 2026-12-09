@@ -1,0 +1,122 @@
+# Reading the status an operator wrote on the object a template rendered.
+env = "postgres"
+
+[[case]]
+name = "ready instances against the parameter"
+expr = "db.status.readyInstances >= params.instances"
+type = "bool"
+value = "false"
+
+[[case]]
+name = "the phase"
+expr = "db.status.phase"
+type = "string"
+value = '"Cluster in healthy state"'
+
+[[case]]
+name = "the current primary"
+expr = "db.status.currentPrimary"
+type = "string"
+value = '"orders-db-1"'
+
+[[case]]
+name = "the object's name"
+expr = "db.metadata.name"
+type = "string"
+value = '"orders-db"'
+
+[[case]]
+name = "the object's kind"
+expr = "db.kind"
+type = "string"
+value = '"Cluster"'
+
+[[case]]
+name = "the write service's host"
+expr = "db.status.writeService + '.' + 'shop' + '.svc'"
+type = "string"
+value = '"orders-db-rw.shop.svc"'
+
+[[case]]
+name = "the Ready condition's status"
+expr = "db.status.conditions.filter(c, c.type == 'Ready')[0].status"
+type = "string"
+value = '"False"'
+
+[[case]]
+name = "whether a condition exists"
+expr = "db.status.conditions.exists(c, c.type == 'ContinuousArchiving' && c.status == 'True')"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "every condition has a reason"
+expr = "db.status.conditions.all(c, has(c.reason) && c.reason != '')"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "a condition's transition time"
+expr = "db.status.conditions.filter(c, c.type == 'Ready')[0].lastTransitionTime"
+type = "google.protobuf.Timestamp"
+value = 'timestamp("2026-12-01T08:00:00Z")'
+
+[[case]]
+name = "the age of a condition"
+expr = "timestamp('2026-12-01T09:30:00Z') - db.status.conditions[0].lastTransitionTime"
+type = "google.protobuf.Duration"
+value = 'duration("5400s")'
+
+[[case]]
+name = "the health rule of the template"
+expr = "db.status.readyInstances == db.spec.instances"
+type = "bool"
+value = "false"
+
+[[case]]
+name = "a progress message's parts"
+expr = "[string(db.status.readyInstances), 'of', string(db.spec.instances), 'ready']"
+type = "list(string)"
+value = '["2", "of", "3", "ready"]'
+
+[[case]]
+name = "the instance names"
+expr = "db.status.instanceNames"
+type = "list(string)"
+value = '["orders-db-1", "orders-db-2", "orders-db-3"]'
+
+[[case]]
+name = "every instance has a healthy volume"
+expr = "db.status.instanceNames.all(n, n in db.status.healthyPVC)"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "a map in the status"
+expr = "db.status.certificates.expirations['orders-db-ca']"
+type = "string"
+value = '"2027-02-28 10:00:00 +0000 UTC"'
+
+[[case]]
+name = "an unset status field through has()"
+expr = "has(db.status.lastSuccessfulBackup)"
+type = "bool"
+value = "false"
+
+[[case]]
+name = "the spec's resource requests"
+expr = "db.spec.resources.requests['memory']"
+type = "dyn"
+value = '"1Gi"'
+
+[[case]]
+name = "a deep spec field"
+expr = "db.spec.bootstrap.initdb.database == params.database"
+type = "bool"
+value = "true"
+
+[[case]]
+name = "the timeline"
+expr = "db.status.timelineID > 1"
+type = "bool"
+value = "true"
