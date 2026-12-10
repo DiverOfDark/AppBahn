@@ -1,5 +1,16 @@
 Every release of AppBahn, newest first, with its new features and fixes.
 
+## 0.0.4 (2026-12-10)
+
+### Features
+
+- **release:** Ship one image for the controller and the UI
+
+### Fixes
+
+- **ci:** Give Renovate's PRs no cache key; finish M1-13
+- **pipeline:** Stop piping checks into grep -q under pipefail
+
 ## 0.0.3 (2026-12-09)
 
 ### Features

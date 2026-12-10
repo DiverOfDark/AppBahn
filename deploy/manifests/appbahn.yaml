@@ -109,8 +109,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: controller
-          image: ghcr.io/diverofdark/appbahn:0.0.3
+          image: ghcr.io/diverofdark/appbahn:0.0.4
           imagePullPolicy: IfNotPresent
+          args: [controller]
           env:
             - name: RUST_LOG
               value: "info"

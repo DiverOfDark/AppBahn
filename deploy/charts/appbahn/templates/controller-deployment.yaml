@@ -31,8 +31,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: controller
-          image: {{ include "appbahn.image" (list .Values.controller.image .) }}
-          imagePullPolicy: {{ .Values.controller.image.pullPolicy }}
+          image: {{ include "appbahn.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [controller]
           env:
             - name: RUST_LOG
               value: {{ .Values.controller.logLevel | quote }}

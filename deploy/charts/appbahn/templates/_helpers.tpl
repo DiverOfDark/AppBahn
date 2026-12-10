@@ -12,14 +12,12 @@ app.kubernetes.io/component: ui
 app.kubernetes.io/part-of: appbahn
 {{- end }}
 
-{{/* An image, by digest when one is given, else by its tag or the chart's
-appVersion: include "appbahn.image" (list .Values.controller.image .) */}}
+{{/* The image, by digest when one is given, else by its tag or the chart's
+appVersion: include "appbahn.image" . */}}
 {{- define "appbahn.image" -}}
-{{- $image := index . 0 -}}
-{{- $root := index . 1 -}}
-{{- if $image.digest -}}
-{{ $image.repository }}@{{ $image.digest }}
+{{- if .Values.image.digest -}}
+{{ .Values.image.repository }}@{{ .Values.image.digest }}
 {{- else -}}
-{{ $image.repository }}:{{ $image.tag | default $root.Chart.AppVersion }}
+{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
 {{- end }}
 {{- end }}

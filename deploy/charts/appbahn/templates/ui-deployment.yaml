@@ -39,8 +39,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: ui
-          image: {{ include "appbahn.image" (list .Values.ui.image .) }}
-          imagePullPolicy: {{ .Values.ui.image.pullPolicy }}
+          image: {{ include "appbahn.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [ui]
           envFrom:
             - configMapRef:
                 name: appbahn-ui

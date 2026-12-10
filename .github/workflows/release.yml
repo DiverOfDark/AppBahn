@@ -2,14 +2,15 @@
 # - static appbahn binaries for Linux on amd64 and arm64, with the web app
 #   built in, built with cargo auditable, and their SHA256SUMS, attached to
 #   the release;
-# - the images of the controller and the UI for amd64 and arm64, put
-#   together from those binaries by release/image.sh, with no Dockerfile,
-#   pushed to GHCR under the release's version and signed with cosign
-#   keyless signing, with an SPDX SBOM and SLSA provenance attested.
-#   release/scan.sh scans each image first: a critical vulnerability with a
-#   fixed version stops the release before anything is pushed, unless
-#   .trivyignore.yaml lists it with an expiry date still ahead;
-# - the Helm chart appbahn, pinning those images by digest, pushed to GHCR
+# - the image appbahn for amd64 and arm64, which runs the controller or,
+#   with the argument `ui`, the UI, put together from those binaries by
+#   release/image.sh, with no Dockerfile, pushed to GHCR under the
+#   release's version and signed with cosign keyless signing, with an SPDX
+#   SBOM and SLSA provenance attested. release/scan.sh scans it first: a
+#   critical vulnerability with a fixed version stops the release before
+#   anything is pushed, unless .trivyignore.yaml lists it with an expiry
+#   date still ahead;
+# - the Helm chart appbahn, pinning that image by digest, pushed to GHCR
 #   as an OCI artifact and signed, and the plain manifests it renders to,
 #   attached to the release: appbahn.yaml, the controller, and
 #   appbahn-ui.yaml, the UI.
@@ -140,10 +141,9 @@ jobs:
           mkdir images
           for arch in amd64 arm64; do
             binary="binaries/appbahn-$version-linux-$arch"
-            release/image.sh appbahn "$arch" "$version" "$binary" "images/appbahn-$arch.tar"
-            release/image.sh appbahn-ui "$arch" "$version" "$binary" "images/appbahn-ui-$arch.tar"
+            release/image.sh "$arch" "$version" "$binary" "images/appbahn-$arch.tar"
           done
-      # Every image is scanned before any is pushed.
+      # Each architecture's image is scanned before either is pushed.
       - name: Scan
         run: |
           failed=0
@@ -152,7 +152,7 @@ jobs:
             release/scan.sh "$image" .trivyignore.yaml || failed=1
           done
           exit "$failed"
-      - name: Push, sign and attest the images
+      - name: Push, sign and attest the image
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
@@ -164,52 +164,49 @@ jobs:
           version=${TAG#v}
           printf '%s' "$GITHUB_TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          : > digests
-          for name in appbahn appbahn-ui; do
-            manifests=()
-            for arch in amd64 arm64; do
-              crane push "images/$name-$arch.tar" "$REGISTRY/$name:$version-$arch"
-              digest=$(crane digest "$REGISTRY/$name:$version-$arch")
-              manifests+=(-m "$REGISTRY/$name@$digest")
-              trivy image --input "images/$name-$arch.tar" --format spdx-json --output "$name-$arch.spdx.json"
-            done
-            crane index append "${manifests[@]}" -t "$REGISTRY/$name:$version"
-            digest=$(crane digest "$REGISTRY/$name:$version")
-            echo "$name $digest" >> digests
-            jq -n --arg repository "$REPOSITORY" --arg tag "$TAG" --arg sha "$SHA" \
-              --arg workflow "$WORKFLOW" --arg run "$RUN" --arg started "$started" \
-              --arg image "$name" --arg version "$version" \
-              --arg amd64 "$(sha256sum "binaries/appbahn-$version-linux-amd64" | cut -d' ' -f1)" \
-              --arg arm64 "$(sha256sum "binaries/appbahn-$version-linux-arm64" | cut -d' ' -f1)" '{
-                buildDefinition: {
-                  buildType: "https://appbahn.cloud/release/images/v1",
-                  externalParameters: {
-                    workflow: $workflow,
-                    script: "release/image.sh",
-                    images: [($image + " amd64"), ($image + " arm64")]
-                  },
-                  resolvedDependencies: [
-                    {uri: ("git+" + $repository + "@refs/tags/" + $tag), digest: {gitCommit: $sha}},
-                    {uri: ($repository + "/releases/download/" + $tag + "/appbahn-" + $version + "-linux-amd64"), digest: {sha256: $amd64}},
-                    {uri: ($repository + "/releases/download/" + $tag + "/appbahn-" + $version + "-linux-arm64"), digest: {sha256: $arm64}}
-                  ]
-                },
-                runDetails: {
-                  builder: {id: ($repository + "/.github/workflows/release.yml")},
-                  metadata: {invocationId: $run, startedOn: $started}
-                }
-              }' > "$name.provenance.json"
-            for ref in "$REGISTRY/$name@$digest" "${manifests[1]}" "${manifests[3]}"; do
-              cosign sign --yes "$ref"
-              cosign attest --yes --type slsaprovenance1 --predicate "$name.provenance.json" "$ref"
-            done
-            for arch in amd64 arm64; do
-              cosign attest --yes --type spdxjson --predicate "$name-$arch.spdx.json" "$REGISTRY/$name@$digest"
-            done
-            cosign attest --yes --type spdxjson --predicate "$name-amd64.spdx.json" "${manifests[1]}"
-            cosign attest --yes --type spdxjson --predicate "$name-arm64.spdx.json" "${manifests[3]}"
+          name=appbahn
+          manifests=()
+          for arch in amd64 arm64; do
+            crane push "images/$name-$arch.tar" "$REGISTRY/$name:$version-$arch"
+            digest=$(crane digest "$REGISTRY/$name:$version-$arch")
+            manifests+=(-m "$REGISTRY/$name@$digest")
+            trivy image --input "images/$name-$arch.tar" --format spdx-json --output "$name-$arch.spdx.json"
           done
-          cat digests
+          crane index append "${manifests[@]}" -t "$REGISTRY/$name:$version"
+          digest=$(crane digest "$REGISTRY/$name:$version")
+          jq -n --arg repository "$REPOSITORY" --arg tag "$TAG" --arg sha "$SHA" \
+            --arg workflow "$WORKFLOW" --arg run "$RUN" --arg started "$started" \
+            --arg image "$name" --arg version "$version" \
+            --arg amd64 "$(sha256sum "binaries/appbahn-$version-linux-amd64" | cut -d' ' -f1)" \
+            --arg arm64 "$(sha256sum "binaries/appbahn-$version-linux-arm64" | cut -d' ' -f1)" '{
+              buildDefinition: {
+                buildType: "https://appbahn.cloud/release/images/v1",
+                externalParameters: {
+                  workflow: $workflow,
+                  script: "release/image.sh",
+                  images: [($image + " amd64"), ($image + " arm64")]
+                },
+                resolvedDependencies: [
+                  {uri: ("git+" + $repository + "@refs/tags/" + $tag), digest: {gitCommit: $sha}},
+                  {uri: ($repository + "/releases/download/" + $tag + "/appbahn-" + $version + "-linux-amd64"), digest: {sha256: $amd64}},
+                  {uri: ($repository + "/releases/download/" + $tag + "/appbahn-" + $version + "-linux-arm64"), digest: {sha256: $arm64}}
+                ]
+              },
+              runDetails: {
+                builder: {id: ($repository + "/.github/workflows/release.yml")},
+                metadata: {invocationId: $run, startedOn: $started}
+              }
+            }' > "$name.provenance.json"
+          for ref in "$REGISTRY/$name@$digest" "${manifests[1]}" "${manifests[3]}"; do
+            cosign sign --yes "$ref"
+            cosign attest --yes --type slsaprovenance1 --predicate "$name.provenance.json" "$ref"
+          done
+          for arch in amd64 arm64; do
+            cosign attest --yes --type spdxjson --predicate "$name-$arch.spdx.json" "$REGISTRY/$name@$digest"
+          done
+          cosign attest --yes --type spdxjson --predicate "$name-amd64.spdx.json" "${manifests[1]}"
+          cosign attest --yes --type spdxjson --predicate "$name-arm64.spdx.json" "${manifests[3]}"
+          echo "$REGISTRY/$name@$digest"
       - name: Publish the chart and its plain manifests
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -219,14 +216,7 @@ jobs:
           version=${TAG#v}
           printf '%s' "$GITHUB_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           chart=deploy/charts/appbahn
-          # The values key of each image's component.
-          while read -r name digest; do
-            case "$name" in
-              appbahn) key=controller ;;
-              appbahn-ui) key=ui ;;
-            esac
-            DIGEST=$digest yq -i ".$key.image.digest = strenv(DIGEST)" "$chart/values.yaml"
-          done < digests
+          DIGEST=$(crane digest "$REGISTRY/appbahn:$version") yq -i ".image.digest = strenv(DIGEST)" "$chart/values.yaml"
           helm lint --strict "$chart"
           helm lint --strict "$chart" --set ui.enabled=true
           mkdir charts

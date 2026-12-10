@@ -186,8 +186,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: ui
-          image: ghcr.io/diverofdark/appbahn-ui:0.0.3
+          image: ghcr.io/diverofdark/appbahn:0.0.4
           imagePullPolicy: IfNotPresent
+          args: [ui]
           envFrom:
             - configMapRef:
                 name: appbahn-ui

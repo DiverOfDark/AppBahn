@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/api", "crates/appbahn", "crates/cel", "crates/controller", "crates/template", "crates/ui", "crates/cel/wasm", "vendor/cel-core"]
 
 [workspace.package]
-version = "0.0.3"
+version = "0.0.4"
 edition = "2024"
 rust-version = "1.100"
 license = "Elastic-2.0"

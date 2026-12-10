@@ -1,19 +1,20 @@
-# Secrets for pulling the images, shared by the controller and the UI.
+# The image of the controller and the UI, one binary each runs with its own
+# argument. A release's chart pins it by digest.
+image:
+  repository: ghcr.io/diverofdark/appbahn
+  # Defaults to the chart's appVersion.
+  tag: ""
+  # sha256:…; when set, the image is pulled by this digest.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# Secrets for pulling the image.
 imagePullSecrets: []
 
 # The controller: turns ResourceTemplates into kinds of their own, renders
 # their instances, and installs its CRDs and built-in roles at start.
 controller:
   enabled: true
-
-  # The controller's image. A release's chart pins it by digest.
-  image:
-    repository: ghcr.io/diverofdark/appbahn
-    # Defaults to the chart's appVersion.
-    tag: ""
-    # sha256:…; when set, the image is pulled by this digest.
-    digest: ""
-    pullPolicy: IfNotPresent
 
   # What the controller logs, as RUST_LOG filters it.
   logLevel: info
@@ -44,15 +45,6 @@ controller:
 # `url` and `oidc.issuer` when you enable it.
 ui:
   enabled: false
-
-  # The UI's image. A release's chart pins it by digest.
-  image:
-    repository: ghcr.io/diverofdark/appbahn-ui
-    # Defaults to the chart's appVersion.
-    tag: ""
-    # sha256:…; when set, the image is pulled by this digest.
-    digest: ""
-    pullPolicy: IfNotPresent
 
   # The URL people open the UI at: an origin, with no path. The provider
   # sends them back to <url>/auth/callback after they sign in.

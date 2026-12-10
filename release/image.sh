@@ -1,22 +1,17 @@
 #!/usr/bin/env bash
-# image.sh NAME ARCH VERSION BINARY OUT
+# image.sh ARCH VERSION BINARY OUT
 #
-# Writes OUT, a Docker archive of the image ghcr.io/diverofdark/NAME:VERSION
+# Writes OUT, a Docker archive of the image ghcr.io/diverofdark/appbahn:VERSION
 # for linux/ARCH, without Docker or a Dockerfile: one layer holding only the
 # static BINARY, with the web app and Mozilla's CA certificates built in, as
-# /usr/bin/appbahn. It runs `appbahn controller` (NAME appbahn) or
-# `appbahn ui` (NAME appbahn-ui) as a user that is not root.
+# /usr/bin/appbahn. It runs `appbahn controller` as a user that is not root;
+# the UI is the same image with the argument `ui`.
 #
 # crane assembles the image in a registry of its own on a free port of
 # localhost, which exits with the script, so several builds can run at once.
 set -euo pipefail
 
-name=$1 arch=$2 version=$3 binary=$4 out=$5
-case "$name" in
-  appbahn) command=controller ;;
-  appbahn-ui) command=ui ;;
-  *) echo "image.sh: unknown image $name" >&2; exit 2 ;;
-esac
+arch=$1 version=$2 binary=$3 out=$4
 
 work=$(mktemp -d)
 registry_pid=
@@ -49,14 +44,15 @@ if [ -z "$port" ]; then
   exit 1
 fi
 
-staged=localhost:$port/$name:$arch
+staged=localhost:$port/appbahn:$arch
 crane append --insecure -f "$work/layer.tar" -t "$staged" > /dev/null
 crane mutate --insecure "$staged" \
   --set-platform "linux/$arch" \
-  --entrypoint "/usr/bin/appbahn,$command" \
+  --entrypoint /usr/bin/appbahn \
+  --cmd controller \
   --user 65532:65532 \
   --label org.opencontainers.image.source=https://github.com/DiverOfDark/AppBahn \
   --label "org.opencontainers.image.version=$version" \
   --label org.opencontainers.image.licenses=Elastic-2.0 \
-  -t "ghcr.io/diverofdark/$name:$version" \
+  -t "ghcr.io/diverofdark/appbahn:$version" \
   -o "$out" > /dev/null
