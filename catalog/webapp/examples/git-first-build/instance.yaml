@@ -1,0 +1,14 @@
+# A WebApp from a directory of a repository's branch release, while
+# GitImage builds its first image: its pods wait, gated by GitImage. The
+# repository is on a Git server in the cluster.
+apiVersion: templates.appbahn.cloud/v1
+kind: WebApp
+metadata:
+  name: shop
+  namespace: webapp-git-first-build
+spec:
+  source:
+    git:
+      url: http://gitea.git.svc:3000/e2e/monorepo.git
+      branch: release
+      path: services/shop

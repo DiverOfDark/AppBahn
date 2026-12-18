@@ -1,0 +1,120 @@
+# A bucket on SeaweedFS, through the SeaweedFS operator: one `Bucket` per
+# instance, an `S3Identity` that may read, write and list it and nothing
+# else, and `S3Credentials` with that identity's access key, which land in
+# a binding Secret that follows the contract s3/v1.
+#
+# The platform runs the SeaweedFS cluster: a `Seaweed` named `seaweedfs` in
+# the namespace `seaweedfs` with the standalone S3 gateway and its embedded
+# IAM, and a `ResourceReferenceGrant` there that lets the buckets,
+# identities and credentials of the app namespaces use it. A platform that
+# runs SeaweedFS elsewhere changes `seaweedRef` and `endpoint` here.
+#
+# SeaweedFS names buckets and IAM users across the whole cluster, so both
+# are named `<namespace>-<instance>`, cut to 54 characters, and the first 8
+# hex digits of the digest of `<namespace>/<instance>`, which keep two
+# namespaces whose names run together apart: at most the 63 characters S3
+# allows, and the same on every render.
+# The instance's `deletionPolicy` is the `Bucket`'s `reclaimPolicy`:
+# deleting an instance with `Retain`, the default, deletes its identity and
+# key and keeps the bucket and its objects in SeaweedFS; with `Delete`,
+# SeaweedFS deletes the bucket and its objects too.
+#
+# The `Bucket` adopts a bucket of its name that SeaweedFS already has: the
+# one an instance of the same namespace and name kept, or the one it made
+# itself when updating the `Bucket` after making the bucket failed on a
+# conflict and the operator finds it there on its next try.
+apiVersion: appbahn.cloud/v1alpha1
+kind: ResourceTemplate
+metadata:
+  name: bucket-seaweedfs
+spec:
+  crd:
+    group: templates.appbahn.cloud
+    kind: BucketSeaweedFS
+    plural: bucketseaweedfs
+    version: v1
+  templateVersion: 1.0.1
+  requiredCRDs:
+    - apiVersion: seaweed.seaweedfs.com/v1
+      kind: Bucket
+    - apiVersion: seaweed.seaweedfs.com/v1
+      kind: S3Identity
+    - apiVersion: seaweed.seaweedfs.com/v1
+      kind: S3Credentials
+  installHint: "Install the SeaweedFS operator and a SeaweedFS cluster named seaweedfs in the namespace seaweedfs: https://appbahn.cloud/docs/reference/buckets/"
+  deletionPolicies: [Retain, Delete]
+  parameters:
+    type: object
+    properties:
+      quota:
+        description: The most the bucket may hold, such as 10Gi; writes past it fail.
+        type: string
+        pattern: "^[1-9][0-9]*(Mi|Gi|Ti)$"
+        default: 10Gi
+  manifests:
+    - id: identity
+      template:
+        apiVersion: seaweed.seaweedfs.com/v1
+        kind: S3Identity
+        metadata:
+          name: ${resource.metadata.name}
+        spec:
+          seaweedRef:
+            name: seaweedfs
+            namespace: seaweedfs
+          name: >-
+            ${(size(resource.metadata.__namespace__ + '-' + resource.metadata.name) > 54
+                ? (resource.metadata.__namespace__ + '-' + resource.metadata.name).substring(0, 54)
+                : resource.metadata.__namespace__ + '-' + resource.metadata.name)
+              + '-' + digest(resource.metadata.__namespace__ + '/' + resource.metadata.name).substring(0, 8)}
+    - id: credentials
+      template:
+        apiVersion: seaweed.seaweedfs.com/v1
+        kind: S3Credentials
+        metadata:
+          name: ${resource.metadata.name}
+        spec:
+          seaweedRef:
+            name: seaweedfs
+            namespace: seaweedfs
+          identityRef:
+            name: ${identity.metadata.name}
+          secretRef:
+            name: ${resource.metadata.name}-seaweedfs-key
+            accessKeyField: accessKeyId
+            secretKeyField: secretAccessKey
+    - id: bucket
+      template:
+        apiVersion: seaweed.seaweedfs.com/v1
+        kind: Bucket
+        metadata:
+          name: ${resource.metadata.name}
+        spec:
+          seaweedRef:
+            name: seaweedfs
+            namespace: seaweedfs
+          name: ${identity.spec.name}
+          quota:
+            size: ${params.quota}
+            enforce: true
+          adoptExisting: true
+          reclaimPolicy: ${resource.spec.deletionPolicy}
+          access:
+            - user: ${identity.spec.name}
+              actions: [Read, Write, List]
+  readyWhen: >-
+    ${has(bucket.status.conditions)
+      && bucket.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
+      && has(identity.status.conditions)
+      && identity.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
+      && has(credentials.status.conditions)
+      && credentials.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')}
+  provides:
+    - s3/v1
+  outputs:
+    endpoint: http://seaweedfs-s3.seaweedfs.svc:8333
+    region: us-east-1
+    bucket: ${bucket.spec.name}
+    authMode: keys
+    accessKeyId: ${secret(resource.metadata.name + '-seaweedfs-key').accessKeyId}
+    secretAccessKey: ${secret(resource.metadata.name + '-seaweedfs-key').secretAccessKey}

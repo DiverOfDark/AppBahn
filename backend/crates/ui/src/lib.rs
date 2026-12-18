@@ -15,6 +15,8 @@ pub mod oidc;
 pub mod rbac;
 pub mod server;
 pub mod session;
+pub mod volumes;
+pub mod workloads;
 
 use std::sync::Arc;
 
@@ -56,7 +58,7 @@ pub async fn run(config: Config, kube: kube::Config) -> Result<(), String> {
         provider,
         sealer,
         cache: cache::Cache::start(client.clone()),
-        reviews: access::Reviews::new(access::ClusterReviewer(client), access::TTL),
+        reviews: access::Reviews::new(access::ClusterReviewer(client)),
         kube,
         config,
     });

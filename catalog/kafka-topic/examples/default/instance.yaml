@@ -1,0 +1,13 @@
+# A topic with every parameter at its default, on the Kafka `events` of the
+# same namespace.
+apiVersion: templates.appbahn.cloud/v1
+kind: KafkaTopic
+metadata:
+  name: orders
+  namespace: kafka-topic-default
+spec:
+  dependencies:
+    cluster:
+      ref:
+        kind: Kafka
+        name: events

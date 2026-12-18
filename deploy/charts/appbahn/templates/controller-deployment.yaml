@@ -21,14 +21,7 @@ spec:
         {{- include "appbahn.controller.labels" . | nindent 8 }}
     spec:
       serviceAccountName: appbahn-controller
-      {{- with .Values.imagePullSecrets }}
-      imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      securityContext:
-        runAsNonRoot: true
-        seccompProfile:
-          type: RuntimeDefault
+      {{- include "appbahn.pod" (list . .Values.controller) | nindent 6 }}
       containers:
         - name: controller
           image: {{ include "appbahn.image" . }}
@@ -37,6 +30,8 @@ spec:
           env:
             - name: RUST_LOG
               value: {{ .Values.controller.logLevel | quote }}
+            - name: APPBAHN_CONTROLLER_RETRY_SECONDS
+              value: {{ .Values.controller.retrySeconds | quote }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -44,16 +39,4 @@ spec:
               drop: [ALL]
           resources:
             {{- toYaml .Values.controller.resources | nindent 12 }}
-      {{- with .Values.controller.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.controller.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.controller.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
 {{- end }}

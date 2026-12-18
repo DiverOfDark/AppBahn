@@ -1,0 +1,69 @@
+# A topic on a Kafka cluster that Strimzi runs: one `KafkaTopic` per
+# instance, on the cluster that fills the slot `cluster`, and the topic's
+# name with the cluster's address and CA certificate in a binding Secret
+# that follows the contract kafka-topic/v1.
+#
+# Strimzi's topic operator finds a topic's cluster by the label
+# `strimzi.io/cluster`, the name of the `Kafka`, and looks for topics in
+# that cluster's namespace only, so the slot holds a cluster of the same
+# namespace. The name comes from the cluster's bootstrap address, which
+# Strimzi names `<cluster>-kafka-bootstrap.<namespace>.svc:<port>`.
+apiVersion: appbahn.cloud/v1alpha1
+kind: ResourceTemplate
+metadata:
+  name: kafka-topic
+spec:
+  crd:
+    group: templates.appbahn.cloud
+    kind: KafkaTopic
+    plural: kafkatopics
+    version: v1
+  templateVersion: 1.0.0
+  requiredCRDs:
+    - apiVersion: kafka.strimzi.io/v1
+      kind: KafkaTopic
+  installHint: "Install Strimzi: https://strimzi.io/docs/operators/latest/deploying"
+  parameters:
+    type: object
+    properties:
+      partitions:
+        description: "How many partitions the topic has, which bounds how many consumers of one group read it in parallel. It may only grow: Kafka cannot remove a partition."
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 1
+        x-kubernetes-validations:
+          - rule: "self >= oldSelf"
+            message: "partitions may only grow: Kafka cannot remove a partition"
+      retention:
+        description: "How long the topic keeps a message, in minutes, hours or days, such as 30m, 12h or 7d."
+        type: string
+        pattern: "^[1-9][0-9]*(m|h|d)$"
+        default: 7d
+  requires:
+    cluster:
+      contract: kafka/v1
+  manifests:
+    - id: topic
+      template:
+        apiVersion: kafka.strimzi.io/v1
+        kind: KafkaTopic
+        metadata:
+          name: ${resource.metadata.name}
+          labels:
+            strimzi.io/cluster: ${deps.cluster.outputs.bootstrap.split('-kafka-bootstrap.')[0]}
+        spec:
+          partitions: ${params.partitions}
+          config:
+            retention.ms: >-
+              ${int(params.retention.substring(0, size(params.retention) - 1))
+                * {'m': 60000, 'h': 3600000, 'd': 86400000}[params.retention.substring(size(params.retention) - 1)]}
+  readyWhen: >-
+    ${has(topic.status.conditions)
+      && topic.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')}
+  provides:
+    - kafka-topic/v1
+  outputs:
+    bootstrap: ${deps.cluster.outputs.bootstrap}
+    topic: ${topic.status.topicName}
+    ca.crt: ${deps.cluster.outputs['ca.crt']}

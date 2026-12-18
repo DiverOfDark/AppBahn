@@ -98,7 +98,9 @@ impl Type {
     /// - A schema marked `x-kubernetes-embedded-resource` is typed as
     ///   [`Type::from_resource_schema`] types it.
     ///
-    /// A property whose name is not a CEL identifier is left out: the API
+    /// A property named by a word CEL reserves, such as `namespace`, is
+    /// read as `__namespace__`, as the API server escapes it. Any other
+    /// property whose name is not a CEL identifier is left out: the API
     /// server reaches it only through an escaped name, which templates do
     /// not use.
     pub fn from_schema(name: &str, schema: &Json) -> Type {
@@ -107,9 +109,9 @@ impl Type {
 
     /// The type of a Kubernetes object with this schema, such as a CRD
     /// version's `openAPIV3Schema`: [`Type::from_schema`]'s type, in which
-    /// `apiVersion`, `kind` and `metadata` with its `name` and `generateName`
-    /// are typed even when the schema leaves them out, as the API server types
-    /// them at an object's root.
+    /// `apiVersion`, `kind` and `metadata` with its `name`, `generateName` and
+    /// `namespace`, read as `__namespace__`, are typed even when the schema
+    /// leaves them out, as the API server types them at an object's root.
     pub fn from_resource_schema(name: &str, schema: &Json) -> Type {
         map_schema(name, schema, true)
     }
@@ -267,11 +269,9 @@ fn object(name: &str, schema: &Json, resource: bool, preserve_unknown: bool) -> 
     }
     let mut fields = BTreeMap::new();
     for (field, sub) in properties.into_iter().flatten() {
-        if is_identifier(field) {
-            fields.insert(
-                field.clone(),
-                map_schema(&format!("{name}.{field}"), sub, false),
-            );
+        if let Some(escaped) = field_name(field) {
+            let ty = map_schema(&format!("{name}.{escaped}"), sub, false);
+            fields.insert(escaped, ty);
         }
     }
     if resource {
@@ -282,6 +282,7 @@ fn object(name: &str, schema: &Json, resource: bool, preserve_unknown: bool) -> 
             BTreeMap::from([
                 ("name".into(), Type::String),
                 ("generateName".into(), Type::String),
+                ("__namespace__".into(), Type::String),
             ]),
         );
         fields.insert("metadata".into(), Type::Object(Arc::new(metadata)));
@@ -289,30 +290,53 @@ fn object(name: &str, schema: &Json, resource: bool, preserve_unknown: bool) -> 
     Type::Object(Arc::new(ObjectType::new(name, fields)))
 }
 
+/// The name expressions read a property by: its own name, or for a reserved
+/// word such as `namespace`, `__namespace__`, as the API server escapes it;
+/// `None` for a name that is not an identifier.
+pub(crate) fn field_name(name: &str) -> Option<String> {
+    if RESERVED.contains(&name) {
+        Some(format!("__{name}__"))
+    } else {
+        is_identifier(name).then(|| name.to_owned())
+    }
+}
+
+/// The property a field name of [`field_name`] reads: `namespace` for
+/// `__namespace__`.
+pub(crate) fn property_name(field: &str) -> &str {
+    field
+        .strip_prefix("__")
+        .and_then(|f| f.strip_suffix("__"))
+        .filter(|f| RESERVED.contains(f))
+        .unwrap_or(field)
+}
+
+/// The words CEL reserves, which no identifier may be.
+const RESERVED: [&str; 20] = [
+    "true",
+    "false",
+    "null",
+    "in",
+    "as",
+    "break",
+    "const",
+    "continue",
+    "else",
+    "for",
+    "function",
+    "if",
+    "import",
+    "let",
+    "loop",
+    "package",
+    "namespace",
+    "return",
+    "var",
+    "void",
+];
+
 /// Whether a property name is a CEL identifier that is not a reserved word.
 fn is_identifier(name: &str) -> bool {
-    const RESERVED: [&str; 20] = [
-        "true",
-        "false",
-        "null",
-        "in",
-        "as",
-        "break",
-        "const",
-        "continue",
-        "else",
-        "for",
-        "function",
-        "if",
-        "import",
-        "let",
-        "loop",
-        "package",
-        "namespace",
-        "return",
-        "var",
-        "void",
-    ];
     let mut chars = name.chars();
     chars
         .next()
@@ -389,6 +413,30 @@ mod tests {
     }
 
     #[test]
+    fn a_property_named_by_a_reserved_word_is_read_escaped() {
+        let schema = json!({"type": "object", "properties": {
+            "namespace": {"type": "string"},
+            "name": {"type": "string"},
+        }});
+        let ty = Type::from_schema("ref", &schema);
+        let Type::Object(o) = &ty else {
+            panic!("an object")
+        };
+        assert_eq!(o.field("__namespace__"), Some(&Type::String));
+        assert_eq!(o.field("namespace"), None);
+        let json = json!({"name": "shared", "namespace": "gateway-system"});
+        let value = crate::Value::from_json(&ty, &json).expect("a value");
+        let env = crate::Env::new([("ref", ty.clone())]).expect("an env");
+        let program = env.compile("ref.__namespace__").expect("compiles");
+        let bindings = crate::Bindings::new().with("ref", value.clone());
+        assert_eq!(
+            program.eval(&bindings).expect("evaluates"),
+            crate::Value::String("gateway-system".into())
+        );
+        assert_eq!(value.to_json().expect("JSON"), json);
+    }
+
+    #[test]
     fn resources_have_their_metadata_typed() {
         let schema = json!({"type": "object", "properties": {"spec": {"type": "object"}}});
         let Type::Object(o) = Type::from_resource_schema("db", &schema) else {
@@ -400,6 +448,7 @@ mod tests {
         };
         assert_eq!(m.name(), "db.metadata");
         assert_eq!(m.field("generateName"), Some(&Type::String));
+        assert_eq!(m.field("__namespace__"), Some(&Type::String));
         // Without properties or additionalProperties, a nested object has no
         // fields.
         assert_eq!(

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/api", "crates/appbahn", "crates/cel", "crates/controller", "crates/template", "crates/ui", "crates/cel/wasm", "vendor/cel-core"]
 
 [workspace.package]
-version = "0.0.4"
+version = "0.0.5"
 edition = "2024"
 rust-version = "1.100"
 license = "Elastic-2.0"
@@ -28,3 +28,12 @@ opt-level = 2
 
 [profile.dev.package.wasmtime-internal-cranelift]
 opt-level = 2
+
+# Debug information is most of a dev build's size and much of its link time.
+# Our own crates keep line tables, so panics and backtraces still name the
+# line; the dependencies carry none.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

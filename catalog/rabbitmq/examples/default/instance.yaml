@@ -1,0 +1,7 @@
+# A RabbitMQ with every parameter at its default.
+apiVersion: templates.appbahn.cloud/v1
+kind: RabbitMQ
+metadata:
+  name: events
+  namespace: rabbitmq-default
+spec: {}

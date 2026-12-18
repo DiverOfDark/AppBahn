@@ -5,22 +5,28 @@
 //! manifests and calls only functions of the template language, a manifest
 //! with `forEach` lists items from the instance's own spec and gives each a
 //! key, no manifests read each other in a cycle, the outputs are well formed,
-//! and no secret value lands outside a Secret. Whether the template has the
-//! outputs its contracts require is checked with the contracts, by
-//! [`crate::secrets::check_provides`].
+//! the slots are well formed and their mappings read only their own slot,
+//! random values fill only fields whose value can be kept, and no secret
+//! value lands outside a Secret. Whether the template has the
+//! outputs its contracts require, and reads only the keys its slots'
+//! contracts give, is checked with the contracts, by
+//! [`crate::check_contracts`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use appbahn_api::{
-    ContractRef, CrdIdentity, GROUP, Manifest, RESERVED_FIELDS, ResourceTemplateSpec, is_dns_label,
-    is_version,
+    ANY_SLOT, ContractRef, ContractSpec, CrdIdentity, GROUP, Manifest, RESERVED_FIELDS,
+    ResourceTemplateSpec, is_dns_label, is_version,
 };
 use appbahn_cel::{Env, Program, Type};
 use serde_json::{Value, json};
 
 use crate::path::{FieldPath, Step, at, show, strings};
+use crate::refs::{self, REFS};
+use crate::render::RANDOM_FUNCTION;
 use crate::secrets::{self, SECRET_FUNCTION};
+use crate::slots::{self, DEPS};
 
 /// Why a template was not accepted: the `reason` of its `Accepted=False`
 /// condition, a message naming the fault, and where in the template it is.
@@ -91,9 +97,11 @@ pub mod reason {
     /// A manifest's `forEach` or `key` is wrong: a list read from another
     /// object, a `forEach` without a `key`, or `each` outside a `forEach`.
     pub const INVALID_FOR_EACH: &str = "InvalidForEach";
-    /// An output's key cannot be a Secret's key, or the template has
-    /// outputs but provides no contract.
+    /// An output's key cannot be a Secret's key.
     pub const INVALID_OUTPUT: &str = "InvalidOutput";
+    /// A condition's type is malformed or the controller's own, or its
+    /// expression does not give text.
+    pub const INVALID_CONDITION: &str = "InvalidCondition";
     /// A `provides` entry is not `<name>/<version>`, or two share a name.
     pub const INVALID_CONTRACT: &str = "InvalidContract";
     /// The template provides a contract no `Contract` object defines.
@@ -107,14 +115,47 @@ pub mod reason {
     /// An entry of `requiredCRDs` is malformed, listed twice, or names the
     /// template's own kind.
     pub const INVALID_REQUIREMENT: &str = "InvalidRequirement";
+    /// A slot's name or contract is malformed.
+    pub const INVALID_SLOT: &str = "InvalidSlot";
+    /// An expression reads an output key the slot's contract does not
+    /// define.
+    pub const UNKNOWN_OUTPUT: &str = "UnknownOutput";
+    /// A manifest's `includeWhen` is not one `bool` expression over the
+    /// instance's own spec and its slots, or another expression reads a
+    /// manifest with `includeWhen`.
+    pub const INVALID_INCLUDE_WHEN: &str = "InvalidIncludeWhen";
+    /// `restoreFrom` names a path that is not `volume`, `snapshot` or
+    /// `backup`, names one twice, or names `backup` without a slot
+    /// `backup` to restore from.
+    pub const INVALID_RESTORE_FROM: &str = "InvalidRestoreFrom";
+    /// `deletionPolicies` names a policy twice.
+    pub const INVALID_DELETION_POLICIES: &str = "InvalidDeletionPolicies";
+    /// A UI hint names no parameter, a widget that does not exist, or a
+    /// widget that does not fit its parameter's type.
+    pub const INVALID_HINTS: &str = "InvalidHints";
+    /// An entry of `observes` is not `<group>/<Kind>`, is listed twice, or
+    /// names a kind the UI may not read: one of the core group, such as
+    /// `Secret`, or of RBAC.
+    pub const INVALID_OBSERVES: &str = "InvalidObserves";
 }
 
 /// The names expressions always see; no manifest may take them.
-const VARIABLES: [&str; 3] = ["params", "resource", "each"];
+const VARIABLES: [&str; 5] = ["params", "resource", "each", DEPS, REFS];
+
+/// The conditions the controller reports on every instance itself; a
+/// template's own conditions may not take their types.
+const CONDITIONS: [&str; 5] = [
+    appbahn_api::REQUIREMENTS_MET,
+    appbahn_api::DEPENDENCIES_READY,
+    appbahn_api::RENDERED,
+    appbahn_api::READY,
+    appbahn_api::DATA_PROTECTED,
+];
 
 /// The keywords a parameter schema may use: the OpenAPI v3 subset of a CRD's
-/// structural schema.
-const KEYWORDS: [&str; 30] = [
+/// structural schema, the mark of a secret parameter, and `x-appbahn-ref`,
+/// which the generated kind's schema leaves out.
+const KEYWORDS: [&str; 33] = [
     "type",
     "format",
     "title",
@@ -145,6 +186,19 @@ const KEYWORDS: [&str; 30] = [
     "x-kubernetes-list-type",
     "x-kubernetes-list-map-keys",
     "x-kubernetes-map-type",
+    "x-kubernetes-validations",
+    refs::EXTENSION,
+    crate::parameters::SECRET_KEYWORD,
+];
+
+/// The fields of a validation rule in `x-kubernetes-validations`.
+const RULE_FIELDS: [&str; 6] = [
+    "rule",
+    "message",
+    "messageExpression",
+    "reason",
+    "fieldPath",
+    "optionalOldSelf",
 ];
 
 /// What a passing check yields: the parameter schema the generated kind's
@@ -159,11 +213,13 @@ pub struct Checked {
 pub fn check(spec: &ResourceTemplateSpec) -> Result<Checked, Rejection> {
     check_identity(&spec.crd)?;
     check_requirements(spec)?;
+    check_observes(spec)?;
     let parameters = spec
         .parameters
         .clone()
         .unwrap_or_else(|| json!({"type": "object"}));
     check_schema(&[Step::from("parameters")], &parameters, true)?;
+    crate::parameters::check(&parameters)?;
     if let Some(Value::Object(props)) = parameters.get("properties")
         && let Some(name) = RESERVED_FIELDS.iter().find(|f| props.contains_key(**f))
     {
@@ -174,10 +230,17 @@ pub fn check(spec: &ResourceTemplateSpec) -> Result<Checked, Rejection> {
         .at(at!["parameters", "properties", *name]));
     }
     check_manifests(spec)?;
+    check_slots(spec)?;
+    crate::adopt::check(spec)?;
+    crate::storage::check(spec)?;
+    crate::hints::check(spec, &parameters)?;
     check_expressions(spec, &parameters)?;
     check_outputs(spec, &parameters)?;
+    check_included(spec)?;
+    check_conditions(spec, &parameters)?;
     order(spec)?;
     secrets::check(spec)?;
+    crate::tenancy::check(spec)?;
     Ok(Checked { parameters })
 }
 
@@ -274,6 +337,60 @@ fn check_requirements(spec: &ResourceTemplateSpec) -> Result<(), Rejection> {
     Ok(())
 }
 
+/// The group of RBAC's kinds: reading them is not the UI's business.
+const RBAC_GROUP: &str = "rbac.authorization.k8s.io";
+
+/// Checks `observes`: each entry names a kind of a named group, once, and
+/// no kind the UI may not read.
+fn check_observes(spec: &ResourceTemplateSpec) -> Result<(), Rejection> {
+    for (i, entry) in spec.observes.iter().enumerate() {
+        let invalid =
+            |m: String| Err(Rejection::new(reason::INVALID_OBSERVES, m).at(at!["observes", i]));
+        if let Err(why) = observed(entry) {
+            return invalid(format!("observes[{i}] {entry:?} {why}"));
+        }
+        if spec.observes[..i].contains(entry) {
+            return invalid(format!("observes[{i}] lists {entry} twice"));
+        }
+    }
+    Ok(())
+}
+
+/// The group and kind of an entry of `observes`, `<group>/<Kind>`, or why
+/// it cannot be one: it is malformed, or names a Secret, a kind of the core
+/// group or of RBAC, which the UI never reads for a template.
+pub fn observed(entry: &str) -> Result<(&str, &str), String> {
+    let secret = entry
+        .rsplit('/')
+        .next()
+        .is_some_and(|kind| matches!(kind.to_ascii_lowercase().as_str(), "secret" | "secrets"));
+    if secret {
+        return Err("names Secrets, which the UI never reads".to_owned());
+    }
+    let Some((group, kind)) = appbahn_api::observed_kind(entry) else {
+        return Err(
+            "is not a group and kind such as core.strimzi.io/StrimziPodSet; kinds of the core group cannot be observed".to_owned(),
+        );
+    };
+    if matches!(group, "core" | "v1") {
+        return Err("names a kind of the core group, which cannot be observed".to_owned());
+    }
+    if !is_dns_subdomain(group) {
+        return Err(format!(
+            "names the group {group:?}, which is not a DNS name"
+        ));
+    }
+    if group == RBAC_GROUP {
+        return Err("names a kind of RBAC, which cannot be observed".to_owned());
+    }
+    if !is_kind(kind) {
+        return Err(format!(
+            "names the kind {kind:?}, which is not a CamelCase name starting with a capital letter"
+        ));
+    }
+    Ok((group, kind))
+}
+
 /// A CamelCase kind starting with a capital letter.
 fn is_kind(s: &str) -> bool {
     let mut chars = s.chars();
@@ -333,6 +450,12 @@ fn check_schema(path: &[Step], schema: &Value, root: bool) -> Result<(), Rejecti
     }
     if node.get("enum").is_some_and(|v| !v.is_array()) {
         return invalid_at("enum", format!("{here}.enum is not a list"));
+    }
+    if let Some(rules) = node.get("x-kubernetes-validations") {
+        check_rules(&child(&["x-kubernetes-validations"]), &here, rules)?;
+    }
+    if let Err(m) = refs::check_node(node, &here) {
+        return invalid_at(refs::EXTENSION, m);
     }
     match node.get("properties") {
         None => {}
@@ -406,6 +529,59 @@ fn check_schema(path: &[Step], schema: &Value, root: bool) -> Result<(), Rejecti
         ),
         _ => Ok(()),
     }
+}
+
+/// Checks the validation rules of the schema at `here`: a list of rules,
+/// each a CEL expression over `self`, and `oldSelf` for a rule that
+/// compares a write with the value before, with the fields of a CRD's
+/// validation rule. The API server compiles them when it gets the
+/// generated CRD.
+fn check_rules(path: &[Step], here: &str, rules: &Value) -> Result<(), Rejection> {
+    let invalid = |at: Vec<Step>, m: String| {
+        let mut full = path.to_vec();
+        full.extend(at);
+        Err(Rejection::new(reason::INVALID_SCHEMA, m).at(full))
+    };
+    let Some(rules) = rules.as_array() else {
+        return invalid(
+            Vec::new(),
+            format!("{here}.x-kubernetes-validations is not a list"),
+        );
+    };
+    for (i, rule) in rules.iter().enumerate() {
+        let place = format!("{here}.x-kubernetes-validations[{i}]");
+        let Some(fields) = rule.as_object() else {
+            return invalid(at![i], format!("{place} is not a rule object"));
+        };
+        if let Some(key) = fields.keys().find(|k| !RULE_FIELDS.contains(&k.as_str())) {
+            return invalid(
+                at![i, key.as_str()],
+                format!("{place} has {key:?}, which a validation rule does not have"),
+            );
+        }
+        if !fields
+            .get("rule")
+            .and_then(Value::as_str)
+            .is_some_and(|r| !r.trim().is_empty())
+        {
+            return invalid(at![i], format!("{place} has no rule"));
+        }
+        for key in ["message", "messageExpression", "reason", "fieldPath"] {
+            if fields.get(key).is_some_and(|v| !v.is_string()) {
+                return invalid(at![i, key], format!("{place}.{key} is not a string"));
+            }
+        }
+        if fields
+            .get("optionalOldSelf")
+            .is_some_and(|v| !v.is_boolean())
+        {
+            return invalid(
+                at![i, "optionalOldSelf"],
+                format!("{place}.optionalOldSelf is not a bool"),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Checks each manifest's id and shape, and returns the ids.
@@ -482,14 +658,335 @@ fn is_identifier(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// Checks each slot: its name and its contract. The slot `*`, which
+/// takes resources of any name, may leave out its contract, is no list,
+/// and is the template's only slot.
+fn check_slots(spec: &ResourceTemplateSpec) -> Result<(), Rejection> {
+    for (slot, declared) in &spec.requires {
+        let invalid = |at: Vec<Step>, m: String| {
+            let mut path = at!["requires", slot];
+            path.extend(at);
+            Rejection::new(reason::INVALID_SLOT, m).at(path)
+        };
+        let any = slot == ANY_SLOT;
+        if !any && !slots::is_name(slot) {
+            return Err(invalid(
+                Vec::new(),
+                format!(
+                    "the slot {slot:?} is not a slot name: a lowercase letter, then lowercase letters and digits, or * for any name"
+                ),
+            ));
+        }
+        if any && let Some(other) = spec.requires.keys().find(|k| *k != ANY_SLOT) {
+            return Err(invalid(
+                Vec::new(),
+                format!(
+                    "the slot * takes resources of any name, so it is the only slot; the slot {other:?} would share its names"
+                ),
+            ));
+        }
+        if any && declared.multiple {
+            return Err(invalid(
+                at!["multiple"],
+                "the slot * takes any number of resources already, each under its own name; it is no list".to_owned(),
+            ));
+        }
+        match &declared.contract {
+            Some(contract) => {
+                ContractRef::parse(contract)
+                    .map_err(|m| invalid(at!["contract"], format!("slot {slot:?} requires {m}")))?;
+            }
+            None if !any => {
+                return Err(invalid(
+                    at!["contract"],
+                    format!("slot {slot:?} names no contract; only the slot * may leave it out"),
+                ));
+            }
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+/// Checks the slots against their contracts, found with `find` by
+/// `Contract` object name: each slot's contract exists, every expression
+/// that reads a slot's outputs reads a key its contract defines, and a
+/// secret key lands only where a secret value may, never in a `forEach`'s
+/// key.
+pub(crate) fn check_requires<'c>(
+    spec: &ResourceTemplateSpec,
+    find: impl Fn(&str) -> Option<&'c ContractSpec>,
+) -> Result<(), Rejection> {
+    let mut contracts: BTreeMap<&str, (ContractRef, &ContractSpec)> = BTreeMap::new();
+    for (slot, declared) in &spec.requires {
+        let here = at!["requires", slot, "contract"];
+        // The slot `*` without a contract reads any key, each secret.
+        let Some(contract) = &declared.contract else {
+            continue;
+        };
+        let contract = ContractRef::parse(contract).map_err(|m| {
+            Rejection::new(reason::INVALID_SLOT, format!("slot {slot:?} requires {m}"))
+                .at(here.clone())
+        })?;
+        let Some(found) = find(&contract.object_name()) else {
+            return Err(Rejection::new(
+                reason::UNKNOWN_CONTRACT,
+                format!(
+                    "the slot {slot:?} requires {contract}, but there is no Contract {}",
+                    contract.object_name()
+                ),
+            )
+            .at(here));
+        };
+        contracts.insert(slot, (contract, found));
+    }
+    // The contracts of the reference parameters, by their text.
+    let parameters = spec.parameters.clone().unwrap_or(Value::Null);
+    let mut referenced: BTreeMap<String, &ContractSpec> = BTreeMap::new();
+    for declared in refs::declared(&parameters) {
+        let mut here = at!["parameters"];
+        here.extend(declared.schema_path().into_iter().map(Step::from));
+        here.push(Step::from(refs::EXTENSION));
+        let found = ContractRef::parse(&declared.contract)
+            .ok()
+            .and_then(|c| find(&c.object_name()));
+        let Some(found) = found else {
+            return Err(Rejection::new(
+                reason::UNKNOWN_CONTRACT,
+                format!(
+                    "the parameter {} references {}, but there is no Contract of it",
+                    declared.path(),
+                    declared.contract
+                ),
+            )
+            .at(here));
+        };
+        referenced.insert(declared.contract.clone(), found);
+    }
+    let reference_names: BTreeSet<String> = referenced.keys().cloned().collect();
+    // A slot of a name not the template's is one of the slot `*`.
+    let of = |slot: &str| -> &str {
+        match spec.requires.get_key_value(slot) {
+            Some((name, _)) => name,
+            None => ANY_SLOT,
+        }
+    };
+    let unknown = |place: &str, slot: &str, key: &str, at: Vec<Step>| {
+        let (contract, _) = &contracts[of(slot)];
+        Rejection::new(
+            reason::UNKNOWN_OUTPUT,
+            format!(
+                "{place} reads the output {key:?} of the slot {slot:?}, but its contract {contract} defines no such key"
+            ),
+        )
+        .at(at)
+    };
+    let defines = |slot: &str, key: &str| {
+        contracts
+            .get(of(slot))
+            .is_none_or(|(_, c)| c.keys.iter().any(|k| k.name == key))
+    };
+    // The slot and key a read of `deps` names, when it names a key.
+    let key_of = |path: &[String]| -> Option<(String, String)> {
+        let slot = path.first()?;
+        let declared = slots::declared(&spec.requires, slot)?;
+        match path.get(if declared.multiple { 2 } else { 1 }..)? {
+            [field, key, ..] if field == "outputs" => Some((slot.clone(), key.clone())),
+            _ => None,
+        }
+    };
+    // A read of `refs` names a contract a parameter references, and a key
+    // it defines.
+    let check_refs = |place: &str, expr: &str, at: &Vec<Step>| {
+        for read in secrets::reads_past_keys(expr) {
+            if read.root != REFS {
+                continue;
+            }
+            let Some(Some(contract)) = read.path.first() else {
+                continue;
+            };
+            let Some(found) = referenced.get(contract) else {
+                return Err(Rejection::new(
+                    reason::UNKNOWN_OUTPUT,
+                    format!(
+                        "{place} reads refs[{contract:?}], but no parameter references {contract} with {}",
+                        refs::EXTENSION
+                    ),
+                )
+                .at(at.clone()));
+            };
+            if let [_, _, Some(field), Some(key), ..] = read.path.as_slice()
+                && field == "outputs"
+                && !found.keys.iter().any(|k| &k.name == key)
+            {
+                return Err(Rejection::new(
+                    reason::UNKNOWN_OUTPUT,
+                    format!(
+                        "{place} reads the output {key:?} of refs[{contract:?}], but the contract defines no such key"
+                    ),
+                )
+                .at(at.clone()));
+            }
+        }
+        Ok(())
+    };
+    let check_expr = |place: &str, expr: &str, each: Option<&str>, at: Vec<Step>| {
+        check_refs(place, expr, &at)?;
+        for (root, path) in secrets::reads(expr) {
+            let named = match (root, each) {
+                (DEPS, _) => key_of(&path),
+                ("each", Some(slot)) => match path.as_slice() {
+                    [field, key, ..] if field == "outputs" => Some((slot.to_owned(), key.clone())),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some((slot, key)) = named
+                && !defines(&slot, &key)
+            {
+                return Err(unknown(place, &slot, &key, at));
+            }
+        }
+        Ok(())
+    };
+    for (i, manifest) in spec.manifests.iter().enumerate() {
+        let each = slot_of(manifest);
+        let within = at!["manifests", i];
+        for found in manifest_expressions(manifest).map_err(|r| r.within(&within))? {
+            let mut at = within.clone();
+            at.extend(found.at.clone());
+            check_expr(&found.place, &found.expr, each.as_deref(), at)?;
+        }
+        if let Some(key) = &manifest.key {
+            for expr in expressions(key).unwrap_or_default() {
+                let place = format!("manifest {:?} key", manifest.id);
+                check_expr(&place, expr, each.as_deref(), at!["manifests", i, "key"])?;
+            }
+        }
+        if let Some(include) = &manifest.include_when {
+            for expr in expressions(include).unwrap_or_default() {
+                let place = format!("manifest {:?} includeWhen", manifest.id);
+                check_expr(&place, expr, None, at!["manifests", i, "includeWhen"])?;
+            }
+        }
+    }
+    for (key, text) in &spec.outputs {
+        for expr in expressions(text).unwrap_or_default() {
+            check_expr(&format!("output {key:?}"), expr, None, at!["outputs", key])?;
+        }
+    }
+    if let Some(ready) = &spec.ready_when {
+        for expr in expressions(ready).unwrap_or_default() {
+            check_expr("readyWhen", expr, None, at!["readyWhen"])?;
+        }
+    }
+    for (type_, text) in &spec.conditions {
+        for expr in expressions(text).unwrap_or_default() {
+            let place = format!("condition {type_:?}");
+            check_expr(&place, expr, None, at!["conditions", type_])?;
+        }
+    }
+    // A read of a slot's outputs is secret when it reads a key the
+    // contract marks secret, or the whole outputs, which hold one.
+    let secret = |slot: &str, key: Option<&String>| {
+        // What the slot `*` gives without a contract may be secret.
+        let hit = contracts.get(slot).is_none_or(|(_, c)| {
+            c.keys
+                .iter()
+                .any(|k| k.secret && key.is_none_or(|key| &k.name == key))
+        });
+        hit.then(|| match key {
+            Some(key) => format!("the output {key:?} of the slot {slot:?}"),
+            None => format!("the outputs of the slot {slot:?}"),
+        })
+    };
+    // A read that may reach a secret output, by a list slot's entry `each`
+    // when there is one.
+    // A read of a referenced resource's outputs is secret the same way.
+    let secret_ref = |contract: &str, key: Option<&String>| {
+        let keys = &referenced.get(contract)?.keys;
+        let hit = keys
+            .iter()
+            .any(|k| k.secret && key.is_none_or(|key| &k.name == key));
+        hit.then(|| match key {
+            Some(key) => format!("the output {key:?} of refs[{contract:?}]"),
+            None => format!("the outputs of refs[{contract:?}]"),
+        })
+    };
+    let secret_reached = |each: Option<&str>, read: &secrets::Read| {
+        slots::reached(&spec.requires, each, read)
+            .into_iter()
+            .find_map(|(slot, key)| secret(&slot, key.as_ref()))
+            .or_else(|| {
+                refs::reached(&reference_names, read)
+                    .into_iter()
+                    .find_map(|(contract, key)| secret_ref(&contract, key.as_ref()))
+            })
+    };
+    let secret_read = |manifest: &Manifest, read: &secrets::Read| {
+        secret_reached(slot_of(manifest).as_deref(), read)
+    };
+    secrets::check_reads(spec, secret_read)?;
+    for (type_, text) in &spec.conditions {
+        for expr in expressions(text).unwrap_or_default() {
+            let read = secrets::reads_past_keys(expr);
+            if let Some(source) = read.iter().find_map(|r| secret_reached(None, r)) {
+                return Err(Rejection::new(
+                    reason::SECRET_OUTSIDE_SECRET,
+                    format!(
+                        "condition {type_:?} reads a secret value, read from {source}; {SHOWN}"
+                    ),
+                )
+                .at(at!["conditions", type_]));
+            }
+        }
+    }
+    // A key names its object in the instance's status and in an annotation.
+    for (i, manifest) in spec.manifests.iter().enumerate() {
+        let Some(key) = &manifest.key else {
+            continue;
+        };
+        for expr in expressions(key).unwrap_or_default() {
+            let read = secrets::reads_past_keys(expr);
+            if let Some(source) = read.iter().find_map(|r| secret_read(manifest, r)) {
+                return Err(Rejection::new(
+                    reason::SECRET_OUTSIDE_SECRET,
+                    format!(
+                        "manifest {:?} key reads a secret value, read from {source}; a key names its object in the instance's status and in an annotation, so it never reads a secret value",
+                        manifest.id
+                    ),
+                )
+                .at(at!["manifests", i, "key"]));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The list slot a manifest's `forEach` renders the entries of, if it does:
+/// `topics` for `forEach: ${deps.topics}`.
+pub(crate) fn slot_of(manifest: &Manifest) -> Option<String> {
+    let list = manifest.for_each.as_deref()?;
+    let exprs = expressions(list).ok()?;
+    let [expr] = exprs.as_slice() else {
+        return None;
+    };
+    expr.trim()
+        .strip_prefix(DEPS)?
+        .strip_prefix('.')
+        .map(str::to_owned)
+}
+
 /// Type-checks every expression in the manifests and in `readyWhen`.
 fn check_expressions(spec: &ResourceTemplateSpec, parameters: &Value) -> Result<(), Rejection> {
-    let vars = environment(parameters, &spec.manifests)?;
+    let vars = environment(parameters, spec)?;
     let env = &vars.env;
     for (i, manifest) in spec.manifests.iter().enumerate() {
         let within = at!["manifests", i];
         let items = for_each(&vars, manifest).map_err(|r| r.within(&within))?;
+        include_when(&vars, manifest).map_err(|r| r.within(&within))?;
         let env = items.as_ref().map_or(env, |i| &i.env);
+        random_fields(manifest).map_err(|r| r.within(&within))?;
         for found in manifest_expressions(manifest).map_err(|r| r.within(&within))? {
             compile(env, &found.place, &found.expr)
                 .map_err(|r| r.at(found.at.clone()).within(&within))?;
@@ -498,22 +995,16 @@ fn check_expressions(spec: &ResourceTemplateSpec, parameters: &Value) -> Result<
     if let Some(ready) = &spec.ready_when {
         let invalid =
             |m: String| Rejection::new(reason::INVALID_EXPRESSION, m).at(at!["readyWhen"]);
-        let exprs = expressions(ready).map_err(|m| invalid(format!("readyWhen: {m}")))?;
-        let whole = ready.trim();
-        let [expr] = exprs.as_slice() else {
-            return Err(invalid(
-                "readyWhen must be one expression, written ${…}".to_owned(),
-            ));
-        };
-        if whole.len() != expr.len() + 3 {
-            return Err(invalid(
-                "readyWhen must be one expression, written ${…}, with no text around it".to_owned(),
-            ));
-        }
+        let expr = one_expression(ready, "readyWhen").map_err(invalid)?;
         if is_call(expr, SECRET_FUNCTION) {
             return Err(invalid(
                 "readyWhen reads secret(); only manifests and outputs may read Secrets".to_owned(),
             ));
+        }
+        if is_call(expr, RANDOM_FUNCTION) {
+            return Err(invalid(format!(
+                "readyWhen calls {RANDOM_FUNCTION}(): {KEPT}; readyWhen must give the same value on every render"
+            )));
         }
         let ty = compile(env, "readyWhen", expr).map_err(|r| r.at(at!["readyWhen"]))?;
         if !matches!(ty, Type::Bool | Type::Dyn) {
@@ -523,10 +1014,60 @@ fn check_expressions(spec: &ResourceTemplateSpec, parameters: &Value) -> Result<
     Ok(())
 }
 
+/// Why a random value may fill only a manifest's field.
+const KEPT: &str = "it fills a field of a manifest's object, whose value is drawn when the object is created and kept on every later render";
+
+/// The fields of a manifest's object that a random value fills, as the
+/// template writes them: each is drawn once and kept, so it must be a
+/// field of maps from the object's root, never inside a list, whose items
+/// cannot be kept, and in a Secret a key of `stringData`, not all of it. A
+/// rejection's path is from the manifest.
+pub(crate) fn random_fields(manifest: &Manifest) -> Result<Vec<FieldPath>, Rejection> {
+    let id = &manifest.id;
+    let mut out = Vec::new();
+    for (path, text) in strings(&manifest.template) {
+        let exprs = expressions(&text).unwrap_or_default();
+        if !exprs.iter().any(|e| is_call(e, RANDOM_FUNCTION)) {
+            continue;
+        }
+        let mut at = at!["template"];
+        at.extend(path.iter().cloned());
+        let refuse = |m: String| {
+            Rejection::new(
+                reason::INVALID_EXPRESSION,
+                format!(
+                    "manifest {id:?} at {} calls {RANDOM_FUNCTION}(): {KEPT}; {m}",
+                    show(&path)
+                ),
+            )
+            .at(at.clone())
+        };
+        let keys: Option<Vec<&str>> = path
+            .iter()
+            .map(|s| match s {
+                Step::Key(k) => Some(k.as_str()),
+                Step::Index(_) => None,
+            })
+            .collect();
+        let Some(keys) = keys else {
+            return Err(refuse(
+                "an item of a list cannot be kept, so give the value a field outside lists"
+                    .to_owned(),
+            ));
+        };
+        if secrets::is_secret(manifest) && keys == ["stringData"] {
+            return Err(refuse(
+                "give each key of stringData its own field, such as stringData.password".to_owned(),
+            ));
+        }
+        out.push(FieldPath::of(&keys));
+    }
+    Ok(out)
+}
+
 /// Checks the contracts the template names and its outputs: each
 /// `provides` entry is `<name>/<version>` and no two share a name, since
-/// their binding Secrets would; outputs need a contract to be written for;
-/// each output's key can be a Secret's key, other than `type`, which holds
+/// their binding Secrets would; each output's key can be a Secret's key, other than `type`, which holds
 /// the contract's name; and each output's expressions type-check, a whole
 /// one to a value that can be written as text.
 fn check_outputs(spec: &ResourceTemplateSpec, parameters: &Value) -> Result<(), Rejection> {
@@ -546,14 +1087,7 @@ fn check_outputs(spec: &ResourceTemplateSpec, parameters: &Value) -> Result<(), 
             .at(at!["provides", i]));
         }
     }
-    if spec.provides.is_empty() && !spec.outputs.is_empty() {
-        return Err(Rejection::new(
-            reason::INVALID_OUTPUT,
-            "the template has outputs but provides no contract; outputs are written to the binding Secret of each contract it provides",
-        )
-        .at(at!["outputs"]));
-    }
-    let vars = environment(parameters, &spec.manifests)?;
+    let vars = environment(parameters, spec)?;
     for (key, text) in &spec.outputs {
         let here = at!["outputs", key];
         let invalid = |m: String| Rejection::new(reason::INVALID_OUTPUT, m).at(here.clone());
@@ -577,6 +1111,11 @@ fn check_outputs(spec: &ResourceTemplateSpec, parameters: &Value) -> Result<(), 
             Rejection::new(reason::INVALID_EXPRESSION, format!("{place}: {m}")).at(here.clone())
         })?;
         for expr in &exprs {
+            if is_call(expr, RANDOM_FUNCTION) {
+                return Err(invalid(format!(
+                    "{place} calls {RANDOM_FUNCTION}(): {KEPT}; an output must give the same value on every render, so it reads a generated value from its Secret with {SECRET_FUNCTION}()"
+                )));
+            }
             let ty = compile(&vars.env, &place, expr).map_err(|r| r.at(here.clone()))?;
             let whole = text.len() == expr.len() + 3;
             if whole && matches!(ty, Type::List(_) | Type::Map(..) | Type::Object(_)) {
@@ -591,29 +1130,85 @@ fn check_outputs(spec: &ResourceTemplateSpec, parameters: &Value) -> Result<(), 
     Ok(())
 }
 
+/// Why a condition reads no secret value.
+const SHOWN: &str =
+    "a condition's message is shown in the instance's status, so it never reads a secret value";
+
+/// Checks the template's own conditions: each type a condition type of
+/// its own, such as `DomainNotVerified`, and its expression one that gives
+/// text and reads no secret value. Whether it reads a slot's secret output
+/// takes the slot's contract, so [`check_requires`] checks that.
+fn check_conditions(spec: &ResourceTemplateSpec, parameters: &Value) -> Result<(), Rejection> {
+    if spec.conditions.is_empty() {
+        return Ok(());
+    }
+    let vars = environment(parameters, spec)?;
+    let tracer = secrets::Tracer::new(spec);
+    for (type_, text) in &spec.conditions {
+        let here = at!["conditions", type_];
+        let invalid = |m: String| Rejection::new(reason::INVALID_CONDITION, m).at(here.clone());
+        if !is_kind(type_) {
+            return Err(invalid(format!(
+                "the condition {type_:?} is not a condition type: letters and digits, starting with a capital, such as DomainNotVerified"
+            )));
+        }
+        if CONDITIONS.contains(&type_.as_str()) {
+            return Err(invalid(format!(
+                "the condition {type_:?} is one the controller reports itself"
+            )));
+        }
+        let place = format!("condition {type_:?}");
+        let expr = one_expression(text, &place).map_err(invalid)?;
+        if let Some(source) = tracer.source(expr) {
+            return Err(Rejection::new(
+                reason::SECRET_OUTSIDE_SECRET,
+                format!("{place} reads a secret value, read from {source}; {SHOWN}"),
+            )
+            .at(here));
+        }
+        if is_call(expr, RANDOM_FUNCTION) {
+            return Err(invalid(format!(
+                "{place} calls {RANDOM_FUNCTION}(): {KEPT}; a condition must give the same value on every render"
+            )));
+        }
+        let ty = compile(&vars.env, &place, expr).map_err(|r| r.at(here.clone()))?;
+        if !matches!(ty, Type::String | Type::Dyn) {
+            return Err(invalid(format!("{place} is of type {ty}, not string")));
+        }
+    }
+    Ok(())
+}
+
 /// The types of the variables expressions see: the instance's parameters
-/// as `params`, the instance itself as `resource`, and each manifest by its
-/// id: its object, or for a manifest with `forEach` a map from each key to
-/// its object.
+/// as `params`, the instance itself as `resource`, what fills its slots as
+/// `deps`, the resources its reference parameters name as `refs`, and each
+/// manifest by its id: its object, or for a manifest with
+/// `forEach` a map from each key to its object.
 pub(crate) struct Variables {
     pub params: Type,
     pub resource: Type,
+    pub deps: Type,
     /// Every variable of `env`.
     vars: Vec<(String, Type)>,
     pub env: Env,
-    /// What `forEach` and `key` see: `params`, and `resource` without its
-    /// status.
+    /// What `forEach`, `key` and `includeWhen` see: `params`, `resource`
+    /// without its status, `deps`, which only a `forEach` over a list slot
+    /// reads, and `refs`, which neither reads.
     spec_only: Vec<(String, Type)>,
     /// The manifest ids.
     ids: BTreeSet<String>,
+    /// The list slots.
+    lists: BTreeSet<String>,
 }
 
-/// The variables expressions see, for these parameters and manifests.
+/// The variables expressions see, for these checked parameters and the
+/// template's slots and manifests.
 pub(crate) fn environment(
     parameters: &Value,
-    manifests: &[Manifest],
+    template: &ResourceTemplateSpec,
 ) -> Result<Variables, Rejection> {
-    let spec = crate::spec_schema(parameters);
+    let (requires, manifests) = (&template.requires, &template.manifests);
+    let spec = crate::spec_schema(parameters, template);
     let resource = json!({
         "type": "object",
         "properties": {
@@ -624,16 +1219,22 @@ pub(crate) fn environment(
     let own = json!({"type": "object", "properties": {"spec": spec}});
     let params = Type::from_schema("params", parameters);
     let resource = Type::from_resource_schema("resource", &resource);
+    let deps = slots::deps_type(requires, |_| None);
+    let references = refs::refs_type();
     let spec_only = vec![
         ("params".to_owned(), params.clone()),
         (
             "resource".to_owned(),
             Type::from_resource_schema("resource", &own),
         ),
+        (DEPS.to_owned(), deps.clone()),
+        (REFS.to_owned(), references.clone()),
     ];
     let mut vars = vec![
         ("params".to_owned(), params.clone()),
         ("resource".to_owned(), resource.clone()),
+        (DEPS.to_owned(), deps.clone()),
+        (REFS.to_owned(), references),
     ];
     vars.extend(manifests.iter().map(|m| {
         let ty = if m.for_each.is_some() {
@@ -648,14 +1249,22 @@ pub(crate) fn environment(
     };
     let env = Env::new(vars.clone())
         .and_then(|e| e.with_lookup(SECRET_FUNCTION))
+        .and_then(|e| e.with_random(RANDOM_FUNCTION))
+        .and_then(crate::mapping::with_functions)
         .map_err(schema)?;
     Ok(Variables {
         params,
         resource,
+        deps,
         vars,
         env,
         spec_only,
         ids: manifests.iter().map(|m| m.id.clone()).collect(),
+        lists: requires
+            .iter()
+            .filter(|(_, s)| s.multiple)
+            .map(|(name, _)| name.clone())
+            .collect(),
     })
 }
 
@@ -731,19 +1340,7 @@ pub(crate) fn for_each(
         }
         (None, Some(_)) => return Err(invalid("key", "has a key but no forEach".to_owned())),
     };
-    let exprs = expressions(list).map_err(|m| invalid("forEach", format!("forEach: {m}")))?;
-    let [expr] = exprs.as_slice() else {
-        return Err(invalid(
-            "forEach",
-            "forEach must be one expression, written ${…}".to_owned(),
-        ));
-    };
-    if list.trim().len() != expr.len() + 3 {
-        return Err(invalid(
-            "forEach",
-            "forEach must be one expression, written ${…}, with no text around it".to_owned(),
-        ));
-    }
+    let expr = one_expression(list, "forEach").map_err(|m| invalid("forEach", m))?;
     let own_spec = |place: &str, expr: &str| -> Result<(), Rejection> {
         if is_call(expr, SECRET_FUNCTION) {
             return Err(invalid(
@@ -751,11 +1348,40 @@ pub(crate) fn for_each(
                 format!("{place} reads secret(): items come from the instance's own spec"),
             ));
         }
+        if is_call(expr, RANDOM_FUNCTION) {
+            return Err(invalid(
+                place,
+                format!(
+                    "{place} calls {RANDOM_FUNCTION}(): {KEPT}; {place} must give the same value on every render"
+                ),
+            ));
+        }
         if let Some(other) = roots(expr).into_iter().find(|r| vars.ids.contains(r)) {
             return Err(invalid(
                 place,
                 format!(
                     "{place} reads {other:?}: items come from the instance's own spec, never from another object, so every object to render is known when the instance is applied"
+                ),
+            ));
+        }
+        let over_slot = place == "forEach"
+            && expr
+                .trim()
+                .strip_prefix("deps.")
+                .is_some_and(|slot| vars.lists.contains(slot));
+        if roots(expr).contains(DEPS) && !over_slot {
+            return Err(invalid(
+                place,
+                format!(
+                    "{place} reads deps: a forEach over a slot is ${{deps.<slot>}} of a list slot, whose entries the instance names, and a key reads only each"
+                ),
+            ));
+        }
+        if roots(expr).contains(REFS) {
+            return Err(invalid(
+                place,
+                format!(
+                    "{place} reads refs: items come from the instance's own spec, such as the list parameter that holds the references, and a key reads only each"
                 ),
             ));
         }
@@ -775,6 +1401,8 @@ pub(crate) fn for_each(
     };
     let each = match list_program.result_type() {
         Type::List(item) => (**item).clone(),
+        // The entries of a list slot, by name.
+        Type::Map(_, entry) if slot_of(manifest).is_some() => (**entry).clone(),
         Type::Dyn => Type::Dyn,
         other => {
             return Err(invalid(
@@ -788,6 +1416,8 @@ pub(crate) fn for_each(
         all.push(("each".to_owned(), each.clone()));
         Env::new(all)
             .and_then(|e| e.with_lookup(SECRET_FUNCTION))
+            .and_then(|e| e.with_random(RANDOM_FUNCTION))
+            .and_then(crate::mapping::with_functions)
             .map_err(|e| invalid("forEach", format!("forEach: {e}")))
     };
     let key_env = with_each(&vars.spec_only)?;
@@ -825,6 +1455,103 @@ pub(crate) fn for_each(
         key_programs,
         env: with_each(&vars.vars)?,
     }))
+}
+
+/// Checks and compiles a manifest's `includeWhen`: `None` for a manifest
+/// without one. It is one expression of type `bool` over what `forEach`
+/// sees, the instance's own spec and its slots, so whether an object is
+/// rendered is known before anything is applied. A rejection's path is
+/// from the manifest.
+pub(crate) fn include_when(
+    vars: &Variables,
+    manifest: &Manifest,
+) -> Result<Option<Program>, Rejection> {
+    let Some(text) = &manifest.include_when else {
+        return Ok(None);
+    };
+    let id = &manifest.id;
+    let invalid = |m: String| {
+        Rejection::new(reason::INVALID_INCLUDE_WHEN, format!("manifest {id:?} {m}"))
+            .at(at!["includeWhen"])
+    };
+    let expr = one_expression(text, "includeWhen").map_err(invalid)?;
+    if is_call(expr, SECRET_FUNCTION) {
+        return Err(invalid(
+            "includeWhen reads secret(); it reads only the instance's own spec and its slots"
+                .to_owned(),
+        ));
+    }
+    if is_call(expr, RANDOM_FUNCTION) {
+        return Err(invalid(format!(
+            "includeWhen calls {RANDOM_FUNCTION}(): {KEPT}; includeWhen must give the same value on every render"
+        )));
+    }
+    if let Some(other) = roots(expr).into_iter().find(|r| vars.ids.contains(r)) {
+        return Err(invalid(format!(
+            "includeWhen reads {other:?}: whether a manifest renders comes from the instance's own spec and its slots, never from another object"
+        )));
+    }
+    let env = Env::new(vars.spec_only.clone()).map_err(|e| {
+        Rejection::new(reason::INVALID_SCHEMA, e.to_string()).at(at!["includeWhen"])
+    })?;
+    let compiled = program(&env, &format!("manifest {id:?} includeWhen"), expr)
+        .map_err(|r| r.at(at!["includeWhen"]))?;
+    if !matches!(compiled.result_type(), Type::Bool | Type::Dyn) {
+        return Err(invalid(format!(
+            "includeWhen is of type {}, not bool",
+            compiled.result_type()
+        )));
+    }
+    Ok(Some(compiled))
+}
+
+/// Checks that no expression reads a manifest with `includeWhen`: while
+/// its condition does not hold it has no object to read.
+fn check_included(spec: &ResourceTemplateSpec) -> Result<(), Rejection> {
+    let conditional: BTreeSet<&str> = spec
+        .manifests
+        .iter()
+        .filter(|m| m.include_when.is_some())
+        .map(|m| m.id.as_str())
+        .collect();
+    if conditional.is_empty() {
+        return Ok(());
+    }
+    let refused = |place: &str, id: &str, at: Vec<Step>| {
+        Err(Rejection::new(
+            reason::INVALID_INCLUDE_WHEN,
+            format!(
+                "{place} reads {id:?}, which renders only while its includeWhen holds; nothing may read a manifest with includeWhen"
+            ),
+        )
+        .at(at))
+    };
+    for (i, read) in reads(spec)?.iter().enumerate() {
+        if let Some(id) = read.iter().find(|r| conditional.contains(r.as_str())) {
+            let place = format!("manifest {:?}", spec.manifests[i].id);
+            return refused(&place, id, at!["manifests", i]);
+        }
+    }
+    let texts = spec
+        .ready_when
+        .iter()
+        .map(|t| ("readyWhen".to_owned(), t, at!["readyWhen"]))
+        .chain(
+            spec.outputs
+                .iter()
+                .map(|(k, t)| (format!("output {k:?}"), t, at!["outputs", k])),
+        );
+    for (place, text, at) in texts {
+        for expr in expressions(text).unwrap_or_default() {
+            if let Some(id) = roots(expr)
+                .into_iter()
+                .find(|r| conditional.contains(r.as_str()))
+            {
+                return refused(&place, &id, at);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Compiles one expression into its program.
@@ -1030,6 +1757,21 @@ pub fn order(spec: &ResourceTemplateSpec) -> Result<Vec<usize>, Rejection> {
     Ok(out)
 }
 
+/// The one expression `text` is, written `${…}` with no text around it;
+/// the message says what `place` is instead.
+fn one_expression<'t>(text: &'t str, place: &str) -> Result<&'t str, String> {
+    let exprs = expressions(text).map_err(|m| format!("{place}: {m}"))?;
+    let [expr] = exprs.as_slice() else {
+        return Err(format!("{place} must be one expression, written ${{…}}"));
+    };
+    if text.trim().len() != expr.len() + 3 {
+        return Err(format!(
+            "{place} must be one expression, written ${{…}}, with no text around it"
+        ));
+    }
+    Ok(expr)
+}
+
 /// The expressions in a string, each the text between `${` and its closing
 /// `}`. Braces inside the expression, in map literals and in quoted strings,
 /// do not close it.
@@ -1097,6 +1839,13 @@ mod tests {
             ready_when: ready_when.map(str::to_owned),
             provides: Vec::new(),
             outputs: Default::default(),
+            conditions: Default::default(),
+            requires: Default::default(),
+            restore_from: Vec::new(),
+            observes: Vec::new(),
+            deletion_policies: Vec::new(),
+            ui: None,
+            tenancy: None,
         }
     }
 
@@ -1189,6 +1938,18 @@ mod tests {
                 json!({"type": "object", "properties": {"x": {"type": "string", "oneOf": []}}}),
                 "\"oneOf\"",
             ),
+            (
+                json!({"type": "object", "properties": {"x": {"type": "string", "x-kubernetes-validations": {"rule": "true"}}}}),
+                "x-kubernetes-validations is not a list",
+            ),
+            (
+                json!({"type": "object", "properties": {"x": {"type": "string", "x-kubernetes-validations": [{"message": "no rule"}]}}}),
+                "has no rule",
+            ),
+            (
+                json!({"type": "object", "properties": {"x": {"type": "string", "x-kubernetes-validations": [{"rule": "true", "severity": "warn"}]}}}),
+                "\"severity\"",
+            ),
         ];
         for (schema, expected) in cases {
             let r = rejection(&template(schema.clone(), json!([]), None));
@@ -1208,6 +1969,57 @@ mod tests {
             None,
         );
         assert!(check(&spec).is_ok());
+    }
+
+    #[test]
+    fn validation_rules_and_map_lists_are_allowed_where_a_crd_allows_them() {
+        let parameters = json!({"type": "object", "properties": {
+            "storage": {
+                "type": "string",
+                "default": "10Gi",
+                "x-kubernetes-validations": [{
+                    "rule": "quantity(self).compareTo(quantity(oldSelf)) >= 0",
+                    "message": "storage may only grow",
+                    "reason": "FieldValueForbidden",
+                }],
+            },
+            "tier": {
+                "type": "string",
+                "x-kubernetes-validations": [{
+                    "rule": "!has(oldSelf) || self == oldSelf",
+                    "optionalOldSelf": true,
+                    "messageExpression": "'tier is fixed at ' + oldSelf.value()",
+                }],
+            },
+            "topics": {
+                "type": "array",
+                "x-kubernetes-list-type": "map",
+                "x-kubernetes-list-map-keys": ["name"],
+                "items": {
+                    "type": "object",
+                    "required": ["name"],
+                    "properties": {"name": {"type": "string"}, "partitions": {"type": "integer"}},
+                    "x-kubernetes-validations": [{
+                        "rule": "self.partitions >= oldSelf.partitions",
+                        "message": "partitions may only grow",
+                        "fieldPath": ".partitions",
+                    }],
+                },
+            },
+        }, "x-kubernetes-validations": [{"rule": "self.tier != 'gold' || has(self.storage)"}]});
+        let spec = template(parameters.clone(), json!([]), None);
+        let checked = check(&spec).expect("accepted");
+        let generated = crate::spec_schema(&checked.parameters, &spec);
+        assert_eq!(
+            generated["x-kubernetes-validations"],
+            parameters["x-kubernetes-validations"]
+        );
+        for name in ["storage", "tier", "topics"] {
+            assert_eq!(
+                generated["properties"][name], parameters["properties"][name],
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -1347,6 +2159,48 @@ mod tests {
     }
 
     #[test]
+    fn observes_names_kinds_of_named_groups_and_never_secrets_core_kinds_or_rbac() {
+        let mut spec = valid();
+        spec.observes = vec![
+            "core.strimzi.io/StrimziPodSet".into(),
+            "apps/ControllerRevision".into(),
+        ];
+        assert!(check(&spec).is_ok());
+        for entry in [
+            // Secrets, in any form.
+            "Secret",
+            "/Secret",
+            "v1/Secret",
+            "core/Secret",
+            "secrets",
+            "example.com/Secret",
+            // The core group.
+            "Pod",
+            "/ConfigMap",
+            "v1/ConfigMap",
+            "core/Pod",
+            // RBAC.
+            "rbac.authorization.k8s.io/ClusterRole",
+            "rbac.authorization.k8s.io/RoleBinding",
+            // Malformed.
+            "",
+            "core.strimzi.io/",
+            "core.strimzi.io/v1/StrimziPodSet",
+            "core.strimzi.io/strimziPodSet",
+            "Core.Strimzi.io/StrimziPodSet",
+            "core strimzi/StrimziPodSet",
+            // Twice.
+            "core.strimzi.io/StrimziPodSet",
+        ] {
+            let mut spec = spec.clone();
+            spec.observes.push(entry.into());
+            let r = rejection(&spec);
+            assert_eq!(r.reason, reason::INVALID_OBSERVES, "{entry:?}");
+            assert_eq!(show(&r.at), "observes[2]", "{entry:?}");
+        }
+    }
+
+    #[test]
     fn expressions_are_found_with_nested_braces_and_quotes() {
         assert_eq!(
             expressions("a ${ {'k': '}'}['k'] } b ${x}").expect("parsed"),
@@ -1384,6 +2238,81 @@ mod tests {
         let mut spec = valid();
         spec.manifests[0].template["data"]["size"] = json!("${env('HOME')}");
         assert_eq!(rejection(&spec).reason, reason::UNKNOWN_FUNCTION);
+    }
+
+    #[test]
+    fn a_random_value_fills_only_a_field_that_can_be_kept() {
+        let mut spec = valid();
+        spec.manifests[0].template["data"]["token"] = json!("t-${randomString(16)}");
+        assert!(check(&spec).is_ok(), "{:?}", check(&spec));
+
+        let mut spec = valid();
+        spec.ready_when = Some("${randomString(4) == 'abcd'}".into());
+        let r = rejection(&spec);
+        assert_eq!(r.reason, reason::INVALID_EXPRESSION);
+        assert_eq!(r.at, at!["readyWhen"]);
+        assert!(
+            r.message.contains("readyWhen calls randomString()")
+                && r.message.contains("kept on every later render")
+                && r.message.contains("the same value on every render"),
+            "{r}"
+        );
+
+        let mut spec = valid();
+        spec.manifests[1].template["spec"]["template"]["spec"] = json!({"containers": [
+            {"name": "app", "env": [{"name": "TOKEN", "value": "${randomString(8)}"}]},
+        ]});
+        let r = rejection(&spec);
+        assert_eq!(r.reason, reason::INVALID_EXPRESSION);
+        assert_eq!(
+            show(&r.at),
+            "manifests[1].template.spec.template.spec.containers[0].env[0].value"
+        );
+        assert!(
+            r.message.contains("an item of a list cannot be kept"),
+            "{r}"
+        );
+
+        let mut spec = valid();
+        spec.provides = vec!["store/v1".into()];
+        spec.outputs
+            .insert("token".into(), "${randomString(8)}".into());
+        let r = rejection(&spec);
+        assert_eq!(r.reason, reason::INVALID_OUTPUT);
+        assert_eq!(r.at, at!["outputs", "token"]);
+        assert!(
+            r.message
+                .contains("reads a generated value from its Secret with secret()"),
+            "{r}"
+        );
+    }
+
+    #[test]
+    fn a_for_each_its_key_or_a_whole_string_data_take_no_random_value() {
+        for (list, key, field) in [
+            ("${[randomString(2)]}", "${each}", "forEach"),
+            ("${['a', 'b']}", "${each}-${randomString(2)}", "key"),
+        ] {
+            let mut spec = valid();
+            spec.manifests[0].for_each = Some(list.into());
+            spec.manifests[0].key = Some(key.into());
+            let r = rejection(&spec);
+            assert_eq!(r.reason, reason::INVALID_FOR_EACH, "{field}");
+            assert_eq!(r.at, at!["manifests", 0, field]);
+            assert!(
+                r.message.contains(&format!("{field} calls randomString()")),
+                "{r}"
+            );
+        }
+        let mut spec = valid();
+        spec.manifests[0].template = json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": {"name": "${resource.metadata.name}"},
+            "stringData": "${{'password': randomString(8)}}",
+        });
+        let r = rejection(&spec);
+        assert_eq!(r.reason, reason::INVALID_EXPRESSION);
+        assert!(r.message.contains("its own field"), "{r}");
     }
 
     #[test]
@@ -1598,5 +2527,94 @@ mod tests {
         assert!(check(&spec).is_ok(), "{:?}", check(&spec));
         spec.manifests[0].template["data"]["orders"] = json!("${topics[0].metadata.uid}");
         assert_eq!(rejection(&spec).reason, reason::INVALID_EXPRESSION);
+    }
+
+    #[test]
+    fn a_template_condition_has_a_type_of_its_own_and_gives_text() {
+        let mut spec = template(json!({"type": "object"}), json!([]), None);
+        spec.conditions = BTreeMap::from([(
+            "DomainNotVerified".to_owned(),
+            "${resource.metadata.name}".to_owned(),
+        )]);
+        assert!(check(&spec).is_ok());
+        for (type_, expr, says) in [
+            ("domainNotVerified", "${''}", "is not a condition type"),
+            ("Ready", "${''}", "the controller reports itself"),
+            ("Late", "${1}", "not string"),
+            ("Late", "late: ${''}", "no text around it"),
+            ("Late", "${randomString(4)}", "calls randomString()"),
+        ] {
+            spec.conditions = BTreeMap::from([(type_.to_owned(), expr.to_owned())]);
+            let r = check(&spec).expect_err(expr);
+            assert_eq!(r.reason, reason::INVALID_CONDITION, "{r}");
+            assert!(r.message.contains(says), "{r}");
+        }
+    }
+
+    #[test]
+    fn a_condition_that_reads_a_secret_value_is_refused_naming_its_source() {
+        let mut spec = template(
+            json!({"type": "object"}),
+            json!([
+                {"id": "pw", "template": {
+                    "apiVersion": "v1", "kind": "Secret", "metadata": {"name": "p"},
+                    "stringData": {"password": "x"},
+                }},
+                {"id": "db", "inlineSecrets": ["spec.auth.password"], "template": {
+                    "apiVersion": "db.example.com/v1", "kind": "Database", "metadata": {"name": "d"},
+                    "spec": {"auth": {"password": "${pw.data.password}"}, "host": "db"},
+                }},
+                {"id": "config", "template": {
+                    "apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "c"},
+                    "data": {"host": "db"},
+                }},
+            ]),
+            None,
+        );
+        for (expr, source) in [
+            ("${secret('x').y}", "secret()"),
+            ("${pw.data.password}", "the Secret of manifest \"pw\""),
+            ("${string(pw)}", "the Secret of manifest \"pw\""),
+            ("${[pw][0].data.password}", "the Secret of manifest \"pw\""),
+            (
+                "${db.spec.auth.password}",
+                "manifest \"db\" at spec.auth.password",
+            ),
+            (
+                "${string(db.spec)}",
+                "manifest \"db\" at spec.auth.password",
+            ),
+            ("${expand({'a': 'b'}).a}", "expand()"),
+        ] {
+            spec.conditions = BTreeMap::from([("Late".to_owned(), expr.to_owned())]);
+            let r = check(&spec).expect_err(expr);
+            assert_eq!(r.reason, reason::SECRET_OUTSIDE_SECRET, "{expr}: {r}");
+            assert!(
+                r.message.starts_with(&format!(
+                    "condition \"Late\" reads a secret value, read from {source}"
+                )),
+                "{expr}: {r}"
+            );
+            assert!(r.message.contains("shown in the instance's status"), "{r}");
+            assert_eq!(r.at, at!["conditions", "Late"], "{expr}");
+        }
+        for expr in [
+            "${config.data.host}",
+            "${db.spec.host}",
+            "${pw.metadata.name}",
+        ] {
+            spec.conditions = BTreeMap::from([("Late".to_owned(), expr.to_owned())]);
+            assert!(check(&spec).is_ok(), "{expr}: {:?}", check(&spec));
+        }
+    }
+
+    #[test]
+    fn outputs_need_no_contract() {
+        let mut spec = template(json!({"type": "object"}), json!([]), None);
+        spec.outputs = BTreeMap::from([(
+            "url".to_owned(),
+            "https://${resource.metadata.name}.apps.example.com".to_owned(),
+        )]);
+        assert!(check(&spec).is_ok());
     }
 }

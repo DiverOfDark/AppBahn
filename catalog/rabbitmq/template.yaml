@@ -1,0 +1,91 @@
+# A RabbitMQ message broker on the RabbitMQ Cluster Operator: one
+# `RabbitmqCluster` per instance, and the address and credentials of its
+# default user in a binding Secret that follows the contract amqp/v1.
+# RabbitMQ runs its official image, pinned by digest.
+#
+# The operator generates the default user and keeps its credentials in the
+# Secret `<instance>-default-user`. They are URL-safe base64, so `uri` holds
+# them as they are; its path `/%2F` is the default virtual host, `/`.
+apiVersion: appbahn.cloud/v1alpha1
+kind: ResourceTemplate
+metadata:
+  name: rabbitmq
+spec:
+  crd:
+    group: templates.appbahn.cloud
+    kind: RabbitMQ
+    plural: rabbitmqs
+    version: v1
+  templateVersion: 1.0.0
+  requiredCRDs:
+    - apiVersion: rabbitmq.com/v1beta1
+      kind: RabbitmqCluster
+  installHint: "Install the RabbitMQ Cluster Operator: https://www.rabbitmq.com/kubernetes/operator/install-operator"
+  parameters:
+    type: object
+    properties:
+      size:
+        description: "How many nodes and how much CPU and memory each gets: small is 1 node, medium and large 3, which keep quorum queues available when a node is down."
+        type: string
+        enum: [small, medium, large]
+        default: small
+      storage:
+        description: "The size of each node's volume, such as 10Gi. It may only grow: a volume cannot shrink."
+        type: string
+        pattern: "^[1-9][0-9]*(Mi|Gi|Ti)$"
+        default: 10Gi
+        x-kubernetes-validations:
+          - rule: "quantity(self).compareTo(quantity(oldSelf)) >= 0"
+            message: "storage may only grow: a volume cannot shrink"
+      storageClass:
+        description: "The StorageClass of the volumes; empty for the cluster's default. Fixed once the broker exists: moving to another class is a migration."
+        type: string
+        default: ""
+        x-kubernetes-validations:
+          - rule: "self == oldSelf"
+            message: "storageClass is fixed once the broker exists: moving to another class is a migration"
+  manifests:
+    - id: broker
+      template:
+        apiVersion: rabbitmq.com/v1beta1
+        kind: RabbitmqCluster
+        metadata:
+          name: ${resource.metadata.name}
+        spec:
+          replicas: "${{'small': 1, 'medium': 3, 'large': 3}[params.size]}"
+          image: docker.io/library/rabbitmq:4.3.8-management@sha256:232bd41fe23db3dc49f27eb78b978d67e0a1dfd05375a1334a2093df44fee701
+          resources:
+            requests:
+              cpu: "${{'small': '250m', 'medium': '1', 'large': '2'}[params.size]}"
+              memory: "${{'small': '1Gi', 'medium': '2Gi', 'large': '8Gi'}[params.size]}"
+            limits:
+              memory: "${{'small': '1Gi', 'medium': '2Gi', 'large': '8Gi'}[params.size]}"
+          # One expression, so that `storageClassName` is left out when
+          # `storageClass` is empty: the cluster's default class applies.
+          persistence: >-
+            ${{
+              'storage': params.storage,
+              ?'storageClassName': params.storageClass != ''
+                ? optional.of(params.storageClass)
+                : optional.none()
+            }}
+          # The operator's StatefulSet deletes the nodes' volumes with the
+          # broker, or keeps them, as `deletionPolicy` says.
+          override:
+            statefulSet:
+              spec:
+                persistentVolumeClaimRetentionPolicy:
+                  whenDeleted: ${resource.spec.deletionPolicy}
+                  whenScaled: Retain
+  readyWhen: >-
+    ${has(broker.status.conditions)
+      && broker.status.conditions.exists(c, c.type == 'AllReplicasReady' && c.status == 'True')
+      && broker.status.conditions.exists(c, c.type == 'ClusterAvailable' && c.status == 'True')}
+  provides:
+    - amqp/v1
+  outputs:
+    host: ${broker.metadata.name}
+    port: "5672"
+    username: ${secret(broker.metadata.name + '-default-user').username}
+    password: ${secret(broker.metadata.name + '-default-user').password}
+    uri: amqp://${secret(broker.metadata.name + '-default-user').username}:${secret(broker.metadata.name + '-default-user').password}@${broker.metadata.name}:5672/%2F

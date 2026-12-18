@@ -1,14 +1,23 @@
 <!--
-  One instance: its kind, template and version, its conditions with their
-  reasons and messages, its outputs, and the objects it rendered. A secret
-  output stays masked until a click reads it from the API server as the
-  person; one who may not read its Secret sees the permission it takes.
+  One instance: its kind, template and version; the resources it uses,
+  each with its readiness and, when the person may read it, a link to its
+  own view; the grants that share it and the claims on it; the workloads it
+  rendered; its conditions with their reasons and messages, its outputs,
+  its volumes, those it rendered and those the objects it rendered own,
+  and the objects it rendered. Each of the sections before the conditions,
+  and the volumes, shows only when it has rows or a permission to name. A
+  secret output stays masked until a click reads it from the API server as
+  the person; one who may not read its Secret, the claims, a kind of
+  workload or the volumes sees the permission it takes.
 -->
 <script lang="ts">
-  import { Button } from "@appbahn/design";
-  import { revealSecret, type Instance } from "../lib/api";
+  import { Button, Status } from "@appbahn/design";
+  import { revealSecret, type Dependency, type Instance } from "../lib/api";
   import { age } from "../lib/age";
+  import { signal, words } from "../lib/health";
+  import { link } from "../lib/router.svelte";
   import InstanceState from "./InstanceState.svelte";
+  import InstanceWorkloads from "./InstanceWorkloads.svelte";
 
   let {
     instance,
@@ -21,6 +30,33 @@
   /** Why a reveal failed, by output name. */
   let failed: Record<string, string> = $state({});
 
+  const shared = $derived(
+    instance.grants.length > 0 ||
+      instance.claims.length > 0 ||
+      !!instance.grantsDenied ||
+      !!instance.claimsDenied,
+  );
+
+  /** The instance this view shows: a reveal answered for another is
+   * dropped. */
+  const shown = $derived(`${namespace}/${instance.crd}/${instance.name}`);
+
+  /** A slot as the instance names it: the slot, or the entry of a list. */
+  function slotName(d: Dependency): string {
+    return d.entry ? `${d.slot}.${d.entry}` : d.slot;
+  }
+
+  /** The view of a resource the instance uses. */
+  function view(d: Dependency): string | undefined {
+    if (!d.readable || !d.crd) return undefined;
+    const query = new URLSearchParams({
+      namespace: d.namespace ?? namespace,
+      kind: d.crd,
+      name: d.name,
+    });
+    return `/instances?${query.toString()}`;
+  }
+
   async function toggle(name: string): Promise<void> {
     if (name in revealed) {
       delete revealed[name];
@@ -28,14 +64,28 @@
     }
     const secret = instance.bindingSecret;
     if (!secret) return;
+    const asked = shown;
     try {
-      revealed[name] = await revealSecret(namespace, secret, name);
+      const value = await revealSecret(namespace, secret, name);
+      if (asked !== shown) return;
+      revealed[name] = value;
       delete failed[name];
     } catch (e) {
+      if (asked !== shown) return;
       failed[name] = e instanceof Error ? e.message : String(e);
     }
   }
 </script>
+
+<!-- What the person may not see, and the permission it takes. -->
+{#snippet missing(section: string, what: string, permission: string)}
+  <p class="text-secondary missing" data-missing-permission={section}>
+    {what} takes
+    <span class="mono">
+      {permission}
+    </span>, which you do not have.
+  </p>
+{/snippet}
 
 <header class="head" data-instance={instance.name} data-state={instance.state}>
   <h1>{instance.name}</h1>
@@ -63,6 +113,140 @@
     </dd>
   </div>
 </dl>
+
+{#if instance.dependencies.length > 0}
+  <section class="section" data-section="uses">
+    <h2>Uses</h2>
+    <table class="uses">
+      <thead>
+        <tr>
+          <th scope="col">Slot</th>
+          <th scope="col">Kind</th>
+          <th scope="col">Name</th>
+          <th scope="col">Namespace</th>
+          <th scope="col">Ready</th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each instance.dependencies as d (`${d.slot}/${d.entry ?? ""}`)}
+          {@const href = view(d)}
+          <tr
+            data-dependency={slotName(d)}
+            data-kind={d.kind}
+            data-name={d.name}
+            data-ready={d.ready}
+          >
+            <td class="mono key" data-label="Slot">{slotName(d)}</td>
+            <td class="kind" data-label="Kind">{d.kind}</td>
+            <td class="mono" data-label="Name">
+              {#if href}
+                <a {href} use:link>{d.name}</a>
+              {:else}
+                {d.name}
+              {/if}
+            </td>
+            <td class="mono" data-label="Namespace">{d.namespace ?? "–"}</td>
+            <td data-label="Ready">
+              <span class="cell-status">
+                <Status status={d.ready ? "ready" : "pending"} />
+                {#if !d.ready && !instance.templateVersion}
+                  <span class="text-secondary note" data-waits>
+                    The first render waits for it
+                  </span>
+                {/if}
+              </span>
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  </section>
+{/if}
+
+{#if shared}
+  <section class="section" data-section="shared">
+    <h2>Shared with</h2>
+    {#if instance.grants.length > 0}
+      <table class="grants">
+        <thead>
+          <tr>
+            <th scope="col">Grant</th>
+            <th scope="col">To</th>
+            <th scope="col">Namespaces</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each instance.grants as g (g.name)}
+            <tr data-grant={g.name} data-namespaces={g.namespaces.join(" ")}>
+              <td class="mono key" data-label="Grant">{g.name}</td>
+              <td class="mono" data-label="To">{g.to.join("; ")}</td>
+              <td class="mono" data-label="Admits">
+                {g.namespaces.join(", ") || "–"}
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {:else if instance.grantsDenied}
+      {@render missing("grants", "Seeing its grants", instance.grantsDenied)}
+    {/if}
+    {#if instance.claims.length > 0}
+      <table class="claims">
+        <thead>
+          <tr>
+            <th scope="col">Consumer</th>
+            <th scope="col">Namespace</th>
+            <th scope="col">Slot</th>
+            <th scope="col">Ready</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each instance.claims as c (c.name)}
+            <tr
+              data-claim={c.name}
+              data-consumer={c.consumer}
+              data-namespace={c.namespace}
+              data-ready={c.ready}
+            >
+              <td data-label="Consumer">
+                <span class="kind">{c.kind}</span>
+                <span class="mono">{c.consumer}</span>
+              </td>
+              <td class="mono" data-label="Namespace">{c.namespace}</td>
+              <td class="mono" data-label="Slot">{c.slot}</td>
+              <td data-label="Ready">
+                <span class="cell-status">
+                  <Status status={c.ready ? "ready" : "pending"} />
+                  {#if c.message}
+                    <span class="text-secondary note">{c.message}</span>
+                  {/if}
+                </span>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {:else if instance.claimsDenied}
+      {@render missing("claims", "Seeing its claims", instance.claimsDenied)}
+    {/if}
+  </section>
+{/if}
+
+{#if instance.workloads.length > 0 || instance.workloadsDenied?.length}
+  <section class="section" data-section="workloads">
+    <h2>Workloads</h2>
+    {#if instance.workloadsDenied?.length}
+      {@render missing(
+        "workloads",
+        "Seeing all of its workloads",
+        instance.workloadsDenied.join(", "),
+      )}
+    {/if}
+    {#if instance.workloads.length > 0}
+      <InstanceWorkloads workloads={instance.workloads} />
+    {/if}
+  </section>
+{/if}
 
 <h2>Conditions</h2>
 {#if instance.conditions.length === 0}
@@ -97,11 +281,11 @@
     </p>
   {/if}
   {#if instance.reveal && !instance.reveal.allowed}
-    <p class="text-secondary missing" data-missing-permission>
-      Revealing a secret value takes <span class="mono">
-        {instance.reveal.permission}
-      </span>, which you do not have.
-    </p>
+    {@render missing(
+      "",
+      "Revealing a secret value",
+      instance.reveal.permission,
+    )}
   {/if}
   <table class="outputs">
     <thead>
@@ -144,6 +328,74 @@
       {/each}
     </tbody>
   </table>
+{/if}
+
+{#if instance.volumes.length > 0 || instance.volumesDenied}
+  <section class="section" data-section="volumes">
+    <h2>Volumes</h2>
+    {#if instance.volumesDenied}
+      {@render missing(
+        "volumes",
+        "Seeing all of its volumes, and their phase,",
+        instance.volumesDenied,
+      )}
+    {/if}
+    {#if instance.volumes.length > 0}
+      <table class="volumes">
+        <thead>
+          <tr>
+            <th scope="col">Claim</th>
+            <th scope="col">Requested</th>
+            <th scope="col">Capacity</th>
+            <th scope="col">StorageClass</th>
+            <th scope="col">Access modes</th>
+            <th scope="col">Phase</th>
+            <th scope="col">Volume</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each instance.volumes as v (v.claim)}
+            <tr
+              data-volume={v.claim}
+              data-health={v.health ?? ""}
+              data-phase={v.phase ?? ""}
+              data-via={v.via ? `${v.via.kind}/${v.via.name}` : undefined}
+            >
+              <td data-label="Claim">
+                <div class="claim">
+                  <span class="mono key">{v.claim}</span>
+                  {#if v.via}
+                    <span class="text-secondary note via">
+                      via {v.via.kind} <span class="mono">{v.via.name}</span>
+                    </span>
+                  {/if}
+                </div>
+              </td>
+              <td class="mono" data-label="Requested">{v.requested ?? "–"}</td>
+              <td class="mono" data-label="Capacity">{v.capacity ?? "–"}</td>
+              <td class="mono" data-label="Class">{v.storageClass ?? "–"}</td>
+              <td class="mono" data-label="Access">
+                {v.accessModes.join(", ") || "–"}
+              </td>
+              <td data-label="Phase">
+                {#if v.health}
+                  <span class="cell-status">
+                    <Status status={signal[v.health]} />
+                    <span class="text-secondary note phase">
+                      {v.phase ?? words[v.health]}
+                    </span>
+                  </span>
+                {:else}
+                  –
+                {/if}
+              </td>
+              <td class="mono" data-label="Volume">{v.volume ?? "–"}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+  </section>
 {/if}
 
 <h2>Objects</h2>
@@ -251,6 +503,35 @@
 
   .outputs {
     margin-bottom: var(--space-4);
+  }
+
+  .claim {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .section {
+    margin-bottom: var(--space-4);
+  }
+
+  .section table + table,
+  .section .missing + table,
+  .section table + .missing {
+    margin-top: var(--space-2);
+  }
+
+  .cell-status {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .note {
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
   }
 
   .binding,

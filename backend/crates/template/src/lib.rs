@@ -1,6 +1,7 @@
 //! AppBahn's templates without a cluster. [`check()`] decides whether a
-//! `ResourceTemplate` is accepted, and [`check_provides`] whether it has the
-//! outputs its contracts require; a [`Renderer`] turns an instance of its
+//! `ResourceTemplate` is accepted, and [`check_contracts`] whether it has the
+//! outputs its contracts require and reads only what its slots' contracts
+//! give; a [`Renderer`] turns an instance of its
 //! kind into the objects to apply, in the order their references ask, and
 //! into its outputs, with CEL as the only language. All are pure: the
 //! controller calls them with what it reads from the API server, and a
@@ -29,41 +30,66 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+pub mod adopt;
 pub mod check;
+pub mod hints;
+pub mod mapping;
 pub mod names;
 pub mod objects;
+pub mod parameters;
 pub mod path;
+pub mod refs;
 pub mod render;
 pub mod secrets;
+pub mod slots;
+pub mod storage;
+pub mod tenancy;
 
 pub use check::{Checked, Rejection, check};
 pub use path::{FieldPath, Step};
 pub use render::{
-    MAX_SECRETS, Plan, Problem, Read, Rendered, Renderer, Secrets, Unread, with_secrets,
+    MAX_SECRETS, Problem, Read, Rendered, Renderer, Secrets, Unread, secure_random, with_secrets,
 };
-pub use secrets::{SECRET_FUNCTION, check_provides, secret_outputs};
+pub use secrets::{check_provides, secret_outputs};
 
+use appbahn_api::{ContractSpec, ResourceTemplateSpec};
 use serde_json::{Value, json};
 
-/// The schema of a generated kind's spec: the parameters, and next to them
-/// the fields the platform reserves for its own behaviour.
-pub fn spec_schema(parameters: &Value) -> Value {
-    let mut spec = parameters.clone();
+/// Checks a template against the contracts it names, found with `find` by
+/// `Contract` object name: those it provides, by [`check_provides`], and
+/// those of its slots, by [`check::check_requires`], and the contract of
+/// its tenancy the same way.
+pub fn check_contracts<'c>(
+    spec: &ResourceTemplateSpec,
+    find: impl Fn(&str) -> Option<&'c ContractSpec>,
+) -> Result<(), Rejection> {
+    check_provides(spec, &find)?;
+    check::check_requires(spec, &find)?;
+    if let Some(tenancy) = tenancy::spec(spec) {
+        check_provides(&tenancy, &find).map_err(|r| tenancy::within(spec, r))?;
+        check::check_requires(&tenancy, &find).map_err(|r| tenancy::within(spec, r))?;
+    }
+    Ok(())
+}
+
+/// The schema of a generated kind's spec: the template's checked
+/// parameters, without its secret ones ([`parameters`]), and next to them the fields the platform reserves for its
+/// own behaviour, with a field of `dependencies` per slot, and a `deletionPolicy` that keeps the data of a
+/// stateful template by default.
+/// The parameters' validation rules come along as they are; their
+/// `x-appbahn-ref`, which a CRD's schema does not allow, does not.
+pub fn spec_schema(parameters: &Value, template: &ResourceTemplateSpec) -> Value {
+    let mut spec = parameters::crd_parameters(parameters);
+    refs::strip(&mut spec);
     let reserved = json!({
         "deletionPolicy": {
             "type": "string",
-            "enum": ["Delete", "Retain"],
-            "description": "What happens to the instance's data when it is deleted.",
+            "enum": storage::deletion_policies(template),
+            "default": storage::deletion_policy(template),
+            "description": "What deleting the instance does to its data: Retain keeps it, Delete deletes it.",
         },
-        "dependencies": {
-            "x-kubernetes-preserve-unknown-fields": true,
-            "description": "The resources this instance uses.",
-        },
-        "adopt": {
-            "type": "object",
-            "x-kubernetes-preserve-unknown-fields": true,
-            "description": "Retained data to restore from instead of starting empty.",
-        },
+        "dependencies": slots::schema(&template.requires),
+        "adopt": adopt::schema(),
         "migrateFrom": {
             "type": "object",
             "x-kubernetes-preserve-unknown-fields": true,
@@ -79,76 +105,18 @@ pub fn spec_schema(parameters: &Value) -> Value {
     spec
 }
 
-/// Sets the defaults of a structural schema in `value`, as the API server
-/// does with an object it stores or reads: a field the object lacks, or has
-/// as null where the schema does not allow null, gets its schema's default,
-/// and so on into objects, list items and map values.
-pub fn apply_defaults(schema: &Value, value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            if let Some(Value::Object(props)) = schema.get("properties") {
-                for (name, prop) in props {
-                    let nullable = prop.get("nullable") == Some(&Value::Bool(true));
-                    let unset = map.get(name).is_none_or(|v| v.is_null() && !nullable);
-                    if unset && let Some(default) = prop.get("default") {
-                        map.insert(name.clone(), default.clone());
-                    }
-                    if let Some(child) = map.get_mut(name) {
-                        apply_defaults(prop, child);
-                    }
-                }
-            } else if let Some(extra @ Value::Object(_)) = schema.get("additionalProperties") {
-                for child in map.values_mut() {
-                    apply_defaults(extra, child);
-                }
-            }
-        }
-        Value::Array(items) => {
-            if let Some(item) = schema.get("items") {
-                for child in items {
-                    apply_defaults(item, child);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn defaults_fill_missing_fields_in_objects_lists_and_maps() {
-        let schema = json!({"type": "object", "properties": {
-            "size": {"type": "string", "default": "small"},
-            "note": {"type": "string", "nullable": true, "default": "x"},
-            "topics": {"type": "array", "default": [], "items": {"type": "object", "properties": {
-                "partitions": {"type": "integer", "default": 1},
-            }}},
-            "labels": {"type": "object", "additionalProperties": {"type": "object", "properties": {
-                "on": {"type": "boolean", "default": true},
-            }}},
-        }});
-        let mut value = json!({"note": null, "topics": [{"name": "a"}, {"name": "b", "partitions": 3}], "labels": {"x": {}}});
-        apply_defaults(&schema, &mut value);
-        assert_eq!(
-            value,
-            json!({
-                "size": "small",
-                "note": null,
-                "topics": [{"name": "a", "partitions": 1}, {"name": "b", "partitions": 3}],
-                "labels": {"x": {"on": true}},
-            })
-        );
-        let mut empty = json!({});
-        apply_defaults(&schema, &mut empty);
-        assert_eq!(empty["topics"], json!([]));
-    }
-
-    #[test]
     fn a_template_without_parameters_gets_only_the_reserved_fields() {
-        let spec = spec_schema(&json!({"type": "object"}));
+        let template: ResourceTemplateSpec = serde_json::from_value(json!({
+            "crd": {"group": "templates.example.com", "kind": "Store", "plural": "stores", "version": "v1"},
+            "templateVersion": "1.0.0",
+        }))
+        .expect("a template");
+        let spec = spec_schema(&json!({"type": "object"}), &template);
         let names: Vec<_> = spec["properties"]
             .as_object()
             .expect("properties")

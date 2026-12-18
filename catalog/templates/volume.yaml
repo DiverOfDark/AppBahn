@@ -1,0 +1,144 @@
+{{- /* The volume template, with the tiers of .Values.volumeTiers: their
+names in the enum of `tier`, the first its default, what each offers in its
+description, and each tier's StorageClass by access mode in the map the
+spec's rule and the claim's storageClassName read. Values it cannot use
+fail the install. */ -}}
+{{- if include "appbahn-templates.on" (list .Values.templates "volume") }}
+{{- $tiers := .Values.volumeTiers }}
+{{- if not $tiers }}
+{{- fail "volumeTiers lists no tier: the volume template needs at least one" }}
+{{- end }}
+{{- $modes := list "ReadWriteOnce" "ReadWriteMany" }}
+{{- $classes := dict }}
+{{- $described := list }}
+{{- range $tiers }}
+{{- $name := toString .name }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $name) }}
+{{- fail (printf "volumeTiers: %q is not a tier's name, a lowercase DNS label such as standard" $name) }}
+{{- end }}
+{{- if hasKey $classes $name }}
+{{- fail (printf "volumeTiers lists the tier %s twice" $name) }}
+{{- end }}
+{{- if not .storageClasses }}
+{{- fail (printf "volumeTiers: the tier %s has no storageClasses: give it a class, or \"\" for the cluster's default, for ReadWriteOnce or ReadWriteMany" $name) }}
+{{- end }}
+{{- range $mode, $class := .storageClasses }}
+{{- if not (has $mode $modes) }}
+{{- fail (printf "volumeTiers: the tier %s has a class for %s, which is not an access mode: ReadWriteOnce or ReadWriteMany" $name $mode) }}
+{{- end }}
+{{- if not (kindIs "string" $class) }}
+{{- fail (printf "volumeTiers: the tier %s's class for %s is not a StorageClass's name or \"\"" $name $mode) }}
+{{- end }}
+{{- end }}
+{{- $byMode := .storageClasses }}
+{{- $_ := set $classes $name $byMode }}
+{{- $offered := list }}
+{{- range $modes }}
+{{- if hasKey $byMode . }}{{ $offered = append $offered . }}{{ end }}
+{{- end }}
+{{- $line := printf "%s (%s)" $name (join ", " $offered) }}
+{{- if .description }}{{ $line = printf "%s: %s" $line .description }}{{ end }}
+{{- $described = append $described $line }}
+{{- end }}
+---
+# A volume of its own: one PersistentVolumeClaim named after the instance,
+# which apps mount by its name, as a resource of the contract volume/v1,
+# such as a WebApp's `mounts: [{volume: uploads, path: /data}]`. It needs
+# no operator. Since it is a resource of its own, deleting an app
+# that mounts it leaves it, and its data, to the next app; and while an app
+# mounts it, it cannot be deleted.
+#
+# Its `size` may only grow, where its StorageClass allows volume expansion;
+# its `tier` and `accessMode` are fixed. A ReadWriteOnce volume is mounted
+# by one node at a time, so one resource at a time uses it: the oldest, and
+# an app that mounts it runs one pod. A ReadWriteMany volume is shared by
+# every app that mounts it, where its StorageClass supports it.
+#
+# The tier and the access mode pick the StorageClass, from the chart's
+# value `volumeTiers`. A new volume whose tier offers no class for its
+# access mode is refused. A volume keeps the class it was created with:
+# changing the value changes only the volumes created after.
+#
+# It is Ready once its claim exists: a claim whose StorageClass binds it on
+# first use waits for the first pod that mounts it.
+#
+# By default its deletionPolicy is Retain: once its claim is bound, its
+# PersistentVolume is set to Retain, so the data outlives the volume.
+apiVersion: appbahn.cloud/v1alpha1
+kind: ResourceTemplate
+metadata:
+  name: volume
+spec:
+  crd:
+    group: templates.appbahn.cloud
+    kind: Volume
+    plural: volumes
+    version: v1
+  templateVersion: 1.0.0
+  parameters:
+    type: object
+    properties:
+      size:
+        description: "The volume's size, such as 20Gi. It may only grow: raising it grows the volume where its StorageClass allows volume expansion."
+        type: string
+        pattern: "^[1-9][0-9]*(Mi|Gi|Ti)$"
+        default: 1Gi
+        x-kubernetes-validations:
+          - rule: "quantity(self).compareTo(quantity(oldSelf)) >= 0"
+            message: "size may only grow: a volume cannot shrink"
+      tier:
+        description: {{ printf "The volume's tier, which picks its StorageClass for its access mode: %s. Fixed once the volume exists: moving to another tier is a migration." (join "; " $described) | toJson }}
+        type: string
+        enum:
+        {{- range .Values.volumeTiers }}
+          - {{ toString .name | toJson }}
+        {{- end }}
+        default: {{ (first .Values.volumeTiers).name | toString | toJson }}
+        x-kubernetes-validations:
+          - rule: "self == oldSelf"
+            message: "tier is fixed once the volume exists: moving to another tier is a migration"
+      accessMode:
+        description: "ReadWriteOnce, mounted by one node and used by one app at a time, or ReadWriteMany, shared by every app that mounts it, which the tier's StorageClass must support. Fixed once the volume exists."
+        type: string
+        enum: [ReadWriteOnce, ReadWriteMany]
+        default: ReadWriteOnce
+        x-kubernetes-validations:
+          - rule: "self == oldSelf"
+            message: "accessMode is fixed once the volume exists"
+    # A new volume's tier offers a class for its access mode: the tiers'
+    # classes by access mode.
+    x-kubernetes-validations:
+      - rule: {{ printf "oldSelf.hasValue() || self.accessMode in %s[self.tier]" (toJson $classes) | toJson }}
+        optionalOldSelf: true
+        messageExpression: "'the tier ' + self.tier + ' offers no ' + self.accessMode + ' volumes: pick another tier or access mode'"
+  # Its claim's PersistentVolume outlives the claim: the controller keeps it
+  # under deletionPolicy Retain.
+  restoreFrom: [volume]
+  manifests:
+    - id: claim
+      # The class is the claim's from its creation on, as the API server
+      # keeps it.
+      yields: [spec.storageClassName]
+      template:
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: ${resource.metadata.name}
+          labels:
+            appbahn.cloud/tier: ${params.tier}
+        spec:
+          accessModes:
+            - ${params.accessMode}
+          # The tier's class for the access mode, from the tiers' classes
+          # by access mode; empty leaves the claim to the cluster's default
+          # StorageClass.
+          storageClassName: {{ printf "${cel.bind(sc, %s[params.tier][?params.accessMode].orValue(''), sc == '' ? optional.none() : optional.of(sc))}" (toJson $classes) | toJson }}
+          resources:
+            requests:
+              storage: ${params.size}
+  provides:
+    - volume/v1
+  outputs:
+    claimName: ${claim.metadata.name}
+    accessMode: ${params.accessMode}
+{{- end }}

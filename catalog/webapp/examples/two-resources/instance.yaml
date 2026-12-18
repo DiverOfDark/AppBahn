@@ -1,0 +1,36 @@
+# A WebApp that uses a database and a cache, with one variable that
+# combines both, the cache's binding mounted at /etc/cache, two pods of a
+# medium size whose memory may grow from 512Mi to 768Mi, and an HTTP
+# health check. The app is podinfo, which serves on port 9898.
+apiVersion: templates.appbahn.cloud/v1
+kind: WebApp
+metadata:
+  name: storefront
+  namespace: webapp-two-resources
+spec:
+  source:
+    image: ghcr.io/stefanprodan/podinfo:6.9.2@sha256:cab90e04829cdae73199a8402882a4e3ccaf251b8a0d50bdefede0ab3f6371e7
+  port: 9898
+  replicas: 2
+  size: medium
+  resources:
+    requests:
+      memory: 512Mi
+    limits:
+      memory: 768Mi
+  healthCheck:
+    path: /healthz
+  dependencies:
+    db:
+      ref:
+        kind: Postgres
+        name: orders-db
+    cache:
+      ref:
+        kind: Cache
+        name: storefront-cache
+      mount: /etc/cache
+  env:
+    DATABASE_URL: ${{ deps.db.uri }}
+    REDIS_URL: redis://:${{ deps.cache.password }}@${{ deps.cache.host }}:${{ deps.cache.port }}
+    BACKENDS: ${{ deps.db.host }},${{ deps.cache.host }}

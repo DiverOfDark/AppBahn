@@ -1,0 +1,867 @@
+# Generated from `appbahn manifests`; do not edit.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+  name: resourcetemplates.appbahn.cloud
+spec:
+  group: appbahn.cloud
+  names:
+    kind: ResourceTemplate
+    plural: resourcetemplates
+    shortNames:
+      - rt
+    singular: resourcetemplate
+  scope: Cluster
+  versions:
+    - additionalPrinterColumns:
+        - jsonPath: .spec.crd.kind
+          name: Kind
+          type: string
+        - jsonPath: .spec.templateVersion
+          name: Version
+          type: string
+        - jsonPath: .status.conditions[?(@.type=="Accepted")].status
+          name: Accepted
+          type: string
+        - jsonPath: .status.conditions[?(@.type=="RequirementsMet")].status
+          name: Requirements
+          type: string
+        - jsonPath: .metadata.creationTimestamp
+          name: Age
+          type: date
+      name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          description: Auto-generated derived type for ResourceTemplateSpec via `CustomResource`
+          properties:
+            spec:
+              description: |-
+                A template: the kind it generates, its parameters and the objects an
+                instance renders to. Cluster-scoped and authored in Git.
+              properties:
+                conditions:
+                  additionalProperties:
+                    type: string
+                  description: |-
+                    Conditions the template reports on its instances, by type, such as
+                    `Degraded`: each one expression, `${…}`, over what outputs
+                    read, giving a message. The condition is `True` with that message
+                    while it is not empty, and `False` while it is.
+                  type: object
+                crd:
+                  description: The kind the template generates.
+                  properties:
+                    group:
+                      description: The API group, such as `templates.appbahn.cloud`.
+                      type: string
+                    kind:
+                      description: The kind, such as `Postgres`.
+                      type: string
+                    plural:
+                      description: The plural resource name, such as `postgres`.
+                      type: string
+                    version:
+                      description: The one API version, such as `v1`.
+                      type: string
+                  required:
+                    - group
+                    - kind
+                    - plural
+                    - version
+                  type: object
+                deletionPolicies:
+                  description: |-
+                    The deletion policies the template honours, each once, the first
+                    being its instances' default: a template whose operator cannot
+                    delete an instance's data lists only `Retain`. None listed, the
+                    template honours both, and its default depends on whether it is
+                    stateful.
+                  items:
+                    description: What deleting an instance does to its data.
+                    enum:
+                      - Delete
+                      - Retain
+                    type: string
+                  type: array
+                installHint:
+                  description: |-
+                    How to install the operators the template requires: a link to their
+                    install docs, or a Helm or Argo CD snippet. Shown where a required
+                    CRD is missing.
+                  nullable: true
+                  type: string
+                manifests:
+                  description: |-
+                    The objects an instance renders to, each with an id other manifests'
+                    expressions use to read it.
+                  items:
+                    description: One object an instance renders to.
+                    properties:
+                      forEach:
+                        description: |-
+                          Renders one object per item of a list from the instance's own spec,
+                          such as `${params.topics}`; `${each}` is the item. Needs a `key`.
+                        nullable: true
+                        type: string
+                      id:
+                        description: The name expressions read this object by, such as `db`.
+                        type: string
+                      includeWhen:
+                        description: |-
+                          Whether the manifest renders an object at all: one expression,
+                          `${…}`, of type `bool`, over the instance's own spec and its slots,
+                          such as `${has(deps.backup)}`. While it is false, the manifest
+                          renders nothing, and an object it rendered before is deleted. No
+                          other expression may read such a manifest.
+                        nullable: true
+                        type: string
+                      inlineSecrets:
+                        description: |-
+                          Fields of an operator's custom resource spec that may hold a secret
+                          value inline, such as `spec.bootstrap.password`, for an operator that
+                          takes a credential nowhere else. Never a ConfigMap's field or an
+                          annotation.
+                        items:
+                          type: string
+                        type: array
+                      key:
+                        description: |-
+                          With `forEach`: the identity of an item's object, unique among the
+                          items, such as `${each.name}`. Reordering the list changes no object;
+                          removing an item deletes exactly its object. Other manifests read an
+                          item's object by its key: `${topics['orders'].metadata.uid}`.
+                        nullable: true
+                        type: string
+                      template:
+                        description: The object, with `${…}` expressions in its values.
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                      yields:
+                        description: |-
+                          Fields of the object set when it is created but never taken back,
+                          because something else, such as its operator, writes them: paths
+                          such as `spec.instances` or `metadata.annotations['example.com/x']`.
+                        items:
+                          type: string
+                        type: array
+                    required:
+                      - id
+                      - template
+                    type: object
+                  type: array
+                observes:
+                  description: |-
+                    The kinds an operator creates between the objects an instance
+                    renders and the workloads the UI shows, each `<group>/<Kind>`, such
+                    as `core.strimzi.io/StrimziPodSet`. The UI follows owner references
+                    through them, and may read them, and nothing else, for it.
+                  items:
+                    type: string
+                  type: array
+                outputs:
+                  additionalProperties:
+                    type: string
+                  description: |-
+                    The outputs, by key: text with `${…}` expressions over the
+                    parameters, the rendered objects and `secret(name)`, written once
+                    `readyWhen` holds: to the instance's status, and to the binding
+                    Secret of each contract the template provides.
+                  type: object
+                parameters:
+                  description: |-
+                    The parameters' OpenAPI v3 schema, an object: it becomes the spec of
+                    the generated kind, next to the reserved fields.
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                provides:
+                  description: |-
+                    The contracts the template provides, such as `postgresql/v1`: each
+                    gets a binding Secret holding the outputs.
+                  items:
+                    type: string
+                  type: array
+                readyWhen:
+                  description: |-
+                    When an instance is ready: a CEL expression, `${…}`, over its
+                    parameters and rendered objects.
+                  nullable: true
+                  type: string
+                requiredCRDs:
+                  description: |-
+                    The CRDs of the operators the template renders objects of. While one
+                    is not installed, the kind is still generated, but nothing renders.
+                  items:
+                    description: A kind an operator's CRD serves, which a template requires.
+                    properties:
+                      apiVersion:
+                        description: Its group and version, such as `postgresql.cnpg.io/v1`.
+                        type: string
+                      kind:
+                        description: Its kind, such as `Cluster`.
+                        type: string
+                    required:
+                      - apiVersion
+                      - kind
+                    type: object
+                  type: array
+                requires:
+                  additionalProperties:
+                    description: "A slot of a template: a resource of a contract that an instance uses."
+                    properties:
+                      contract:
+                        description: |-
+                          The contract a resource that fills the slot provides, such as
+                          `postgresql/v1`. Only the slot `*` may leave it out: each resource
+                          then gives the contract its template provides.
+                        nullable: true
+                        type: string
+                      multiple:
+                        description: |-
+                          Whether the slot is a list: each entry has a name of its own and a
+                          resource that fills it.
+                        type: boolean
+                      optional:
+                        description: Whether an instance may leave the slot empty.
+                        type: boolean
+                    type: object
+                  description: |-
+                    The slots, by name: the other resources an instance uses, each of a
+                    contract. An instance fills each slot in `spec.dependencies`, and
+                    expressions read what fills it as `deps.<slot>`.
+                  type: object
+                restoreFrom:
+                  description: |-
+                    How an instance's data can be restored: `volume`, `snapshot` or
+                    `backup`. A new instance's `adopt` may name only these paths.
+                  items:
+                    type: string
+                  type: array
+                templateVersion:
+                  description: The template's own release, such as `1.2.0`.
+                  type: string
+                tenancy:
+                  description: |-
+                    What each consumer in another namespace gets, as its own tenant of
+                    an instance: only the instances of a template with a tenancy can be
+                    granted to other namespaces.
+                  nullable: true
+                  properties:
+                    aggregate:
+                      description: |-
+                        Lists of the instance's own objects that hold an entry per claim,
+                        such as CloudNativePG's `spec.managed.roles`.
+                      items:
+                        description: |-
+                          A list of one of an instance's own objects that holds an entry per
+                          claim. The instance assembles it from all its claims, sorted by key, and
+                          applies it as one field it owns, after the entries its own manifest
+                          gives.
+                        properties:
+                          absent:
+                            description: |-
+                              Merged over the entry of a claim that is being deleted, once its
+                              objects are gone, such as `{ensure: absent}`: the operator's marker
+                              for removing it.
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                          entry:
+                            description: |-
+                              A claim's entry: an object with `${…}` expressions that read only
+                              `claim`, `params` and `resource`.
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                          field:
+                            description: The list's path in that object, such as `spec.managed.roles`.
+                            type: string
+                          gone:
+                            description: |-
+                              When the operator reports a removed entry gone, so it may leave the
+                              list: a CEL expression, `${…}`, over `claim` and the instance's
+                              objects. Without one, the entry leaves with the claim's objects.
+                            nullable: true
+                            type: string
+                          key:
+                            description: The field of an entry that tells entries apart, such as `name`.
+                            type: string
+                          manifest:
+                            description: The id of the instance's manifest whose object holds the list.
+                            type: string
+                        required:
+                          - entry
+                          - field
+                          - key
+                          - manifest
+                        type: object
+                      type: array
+                    contract:
+                      description: The contract each consumer gets, such as `postgresql/v1`.
+                      type: string
+                    manifests:
+                      description: |-
+                        The objects rendered once per claim, in the instance's namespace.
+                        Expressions read the claim as `claim`, and the instance's own
+                        objects by their ids.
+                      items:
+                        description: One object an instance renders to.
+                        properties:
+                          forEach:
+                            description: |-
+                              Renders one object per item of a list from the instance's own spec,
+                              such as `${params.topics}`; `${each}` is the item. Needs a `key`.
+                            nullable: true
+                            type: string
+                          id:
+                            description: The name expressions read this object by, such as `db`.
+                            type: string
+                          includeWhen:
+                            description: |-
+                              Whether the manifest renders an object at all: one expression,
+                              `${…}`, of type `bool`, over the instance's own spec and its slots,
+                              such as `${has(deps.backup)}`. While it is false, the manifest
+                              renders nothing, and an object it rendered before is deleted. No
+                              other expression may read such a manifest.
+                            nullable: true
+                            type: string
+                          inlineSecrets:
+                            description: |-
+                              Fields of an operator's custom resource spec that may hold a secret
+                              value inline, such as `spec.bootstrap.password`, for an operator that
+                              takes a credential nowhere else. Never a ConfigMap's field or an
+                              annotation.
+                            items:
+                              type: string
+                            type: array
+                          key:
+                            description: |-
+                              With `forEach`: the identity of an item's object, unique among the
+                              items, such as `${each.name}`. Reordering the list changes no object;
+                              removing an item deletes exactly its object. Other manifests read an
+                              item's object by its key: `${topics['orders'].metadata.uid}`.
+                            nullable: true
+                            type: string
+                          template:
+                            description: The object, with `${…}` expressions in its values.
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                          yields:
+                            description: |-
+                              Fields of the object set when it is created but never taken back,
+                              because something else, such as its operator, writes them: paths
+                              such as `spec.instances` or `metadata.annotations['example.com/x']`.
+                            items:
+                              type: string
+                            type: array
+                        required:
+                          - id
+                          - template
+                        type: object
+                      type: array
+                    outputs:
+                      additionalProperties:
+                        type: string
+                      description: |-
+                        The outputs of the tenant, by key, written to the claim's binding
+                        Secret once it is ready.
+                      type: object
+                    readyWhen:
+                      description: "When a claim's tenant is ready: a CEL expression, `${…}`."
+                      nullable: true
+                      type: string
+                  required:
+                    - contract
+                  type: object
+                ui:
+                  description: |-
+                    How the UI shows the parameters: the form's groups and each
+                    parameter's widget. The parameter schema alone validates.
+                  nullable: true
+                  properties:
+                    groups:
+                      description: The form's groups, in order, each with its parameters.
+                      items:
+                        description: "A group of the form: a title and the parameters it shows, in order."
+                        properties:
+                          fields:
+                            description: The top-level parameters it shows, by name.
+                            items:
+                              type: string
+                            type: array
+                          title:
+                            description: The group's title, plain text.
+                            type: string
+                        required:
+                          - title
+                        type: object
+                      type: array
+                    widgets:
+                      additionalProperties:
+                        description: How the form shows one parameter.
+                        properties:
+                          kind:
+                            description: |-
+                              For `clusterPicker`: the kind of the objects it picks from, such as
+                              `StorageClass`.
+                            nullable: true
+                            type: string
+                          labels:
+                            additionalProperties:
+                              type: string
+                            description: |-
+                              For `radio` and `select`: the label of each value of the
+                              parameter's enum, plain text.
+                            type: object
+                          type:
+                            description: |-
+                              One of `text`, `textarea`, `number`, `slider`, `toggle`, `radio`,
+                              `select` and `clusterPicker`.
+                            type: string
+                        required:
+                          - type
+                        type: object
+                      description: The widget of each parameter, by its name.
+                      type: object
+                  type: object
+              required:
+                - crd
+                - templateVersion
+              type: object
+            status:
+              description: What the controller found when it last checked a template.
+              nullable: true
+              properties:
+                conditions:
+                  description: "`Accepted`, with the reason and message of a rejection."
+                  items:
+                    description: >-
+                      Condition contains details for one aspect of the current state of this API Resource.
+                    properties:
+                      lastTransitionTime:
+                        description: >-
+                          lastTransitionTime is the last time the condition transitioned from one status to another. This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                        format: date-time
+                        type: string
+                      message:
+                        description: >-
+                          message is a human readable message indicating details about the transition. This may be an empty string.
+                        type: string
+                      observedGeneration:
+                        description: >-
+                          observedGeneration represents the .metadata.generation that the condition was set based upon. For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date with respect to the current state of the instance.
+                        format: int64
+                        type: integer
+                      reason:
+                        description: >-
+                          reason contains a programmatic identifier indicating the reason for the condition's last transition. Producers of specific condition types may define expected values and meanings for this field, and whether the values are considered a guaranteed API. The value should be a CamelCase string. This field may not be empty.
+                        type: string
+                      status:
+                        description: status of the condition, one of True, False, Unknown.
+                        type: string
+                      type:
+                        description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                        type: string
+                    required:
+                      - lastTransitionTime
+                      - message
+                      - reason
+                      - status
+                      - type
+                    type: object
+                  type: array
+                instances:
+                  description: |-
+                    The instances of the kind the template generates, sorted by
+                    namespace and name.
+                  items:
+                    description: An instance, by its namespace and name.
+                    properties:
+                      name:
+                        description: Its name.
+                        type: string
+                      namespace:
+                        description: Its namespace.
+                        type: string
+                    required:
+                      - name
+                      - namespace
+                    type: object
+                  type: array
+                observedGeneration:
+                  description: The generation the conditions describe.
+                  format: int64
+                  nullable: true
+                  type: integer
+              type: object
+          required:
+            - spec
+          title: ResourceTemplate
+          type: object
+      served: true
+      storage: true
+      subresources:
+        status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+  name: contracts.appbahn.cloud
+spec:
+  group: appbahn.cloud
+  names:
+    kind: Contract
+    plural: contracts
+    singular: contract
+  scope: Cluster
+  versions:
+    - additionalPrinterColumns:
+        - jsonPath: .spec.keys[*].name
+          name: Keys
+          type: string
+        - jsonPath: .metadata.creationTimestamp
+          name: Age
+          type: date
+      name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          description: Auto-generated derived type for ContractSpec via `CustomResource`
+          properties:
+            spec:
+              description: |-
+                A contract: the output keys a template that provides it writes to its
+                binding Secret, and which of them are secret. Cluster-scoped; the
+                contract `postgresql/v1` is the object named `postgresql-v1`.
+              properties:
+                description:
+                  description: What the contract stands for, in a sentence.
+                  nullable: true
+                  type: string
+                keys:
+                  description: The keys every provider writes.
+                  items:
+                    description: One key of a contract.
+                    properties:
+                      name:
+                        description: The key, such as `host` or `ca.crt`.
+                        type: string
+                      secret:
+                        description: |-
+                          Whether its value is secret: it may land only in Secrets, and the
+                          UI masks it.
+                        type: boolean
+                      when:
+                        additionalProperties:
+                          type: string
+                        description: |-
+                          When a provider must write it: only while each of these other keys
+                          has the value given, such as `{authMode: keys}`; always when empty.
+                        type: object
+                    required:
+                      - name
+                    type: object
+                  type: array
+              required:
+                - keys
+              type: object
+          required:
+            - spec
+          title: Contract
+          type: object
+      served: true
+      storage: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+  name: resourcegrants.appbahn.cloud
+spec:
+  group: appbahn.cloud
+  names:
+    kind: ResourceGrant
+    plural: resourcegrants
+    singular: resourcegrant
+  scope: Namespaced
+  versions:
+    - additionalPrinterColumns:
+        - jsonPath: .spec.resource.kind
+          name: Kind
+          type: string
+        - jsonPath: .spec.resource.name
+          name: Resource
+          type: string
+        - jsonPath: .metadata.creationTimestamp
+          name: Age
+          type: date
+      name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          description: Auto-generated derived type for ResourceGrantSpec via `CustomResource`
+          properties:
+            spec:
+              description: |-
+                Lets other namespaces use a resource of this namespace: a slot of an
+                instance in a namespace the grant matches may `ref` it, and gets its own
+                tenant of it, through a [`ResourceClaim`]. Only the instances of a
+                template with a `tenancy` can be granted.
+              properties:
+                resource:
+                  description: The resource granted, in the grant's namespace.
+                  properties:
+                    kind:
+                      description: Its kind, such as `Postgres`.
+                      type: string
+                    name:
+                      description: Its name.
+                      type: string
+                  required:
+                    - kind
+                    - name
+                  type: object
+                to:
+                  description: |-
+                    The namespaces it is granted to: each entry names one, or selects
+                    them by their labels.
+                  items:
+                    description: |-
+                      Namespaces a grant matches: one by name, or those whose labels a
+                      selector matches.
+                    properties:
+                      namespace:
+                        description: A namespace, by name.
+                        nullable: true
+                        type: string
+                      namespaceSelector:
+                        description: The namespaces whose labels match.
+                        nullable: true
+                        properties:
+                          matchExpressions:
+                            description: >-
+                              matchExpressions is a list of label selector requirements. The requirements are ANDed.
+                            items:
+                              description: >-
+                                A label selector requirement is a selector that contains values, a key, and an operator that relates the key and values.
+                              properties:
+                                key:
+                                  description: key is the label key that the selector applies to.
+                                  type: string
+                                operator:
+                                  description: >-
+                                    operator represents a key's relationship to a set of values. Valid operators are In, NotIn, Exists and DoesNotExist.
+                                  type: string
+                                values:
+                                  description: >-
+                                    values is an array of string values. If the operator is In or NotIn, the values array must be non-empty. If the operator is Exists or DoesNotExist, the values array must be empty. This array is replaced during a strategic merge patch.
+                                  items:
+                                    type: string
+                                  type: array
+                              required:
+                                - key
+                                - operator
+                              type: object
+                            type: array
+                          matchLabels:
+                            additionalProperties:
+                              type: string
+                            description: >-
+                              matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels map is equivalent to an element of matchExpressions, whose key field is "key", the operator is "In", and the values array contains only "value". The requirements are ANDed.
+                            type: object
+                        type: object
+                    type: object
+                    x-kubernetes-validations:
+                      - message: a target names a namespace or selects namespaces, not both
+                        rule: has(self.namespace) != has(self.namespaceSelector)
+                  minItems: 1
+                  type: array
+              required:
+                - resource
+                - to
+              type: object
+          required:
+            - spec
+          title: ResourceGrant
+          type: object
+      served: true
+      storage: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+  name: resourceclaims.appbahn.cloud
+spec:
+  group: appbahn.cloud
+  names:
+    kind: ResourceClaim
+    plural: resourceclaims
+    singular: resourceclaim
+  scope: Namespaced
+  versions:
+    - additionalPrinterColumns:
+        - jsonPath: .spec.resource.name
+          name: Resource
+          type: string
+        - jsonPath: .spec.consumer.namespace
+          name: Consumer
+          type: string
+        - jsonPath: .status.conditions[?(@.type=="Ready")].status
+          name: Ready
+          type: string
+        - jsonPath: .metadata.creationTimestamp
+          name: Age
+          type: date
+      name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          description: Auto-generated derived type for ResourceClaimSpec via `CustomResource`
+          properties:
+            spec:
+              description: |-
+                One consumer's tenant of a shared resource, in the resource's namespace.
+                The controller creates it for an instance of another namespace whose
+                slot refers to the resource under a matching [`ResourceGrant`], and
+                deletes it with that instance; the resource renders the tenant for it,
+                and its outputs land in the claim's binding Secret, which the controller
+                copies to the consumer's namespace.
+              properties:
+                consumer:
+                  description: The instance the tenant is for.
+                  properties:
+                    bindingSecret:
+                      description: |-
+                        The Secret in its namespace that the tenant's credentials are
+                        copied to.
+                      type: string
+                    entry:
+                      description: The entry, in a list slot.
+                      nullable: true
+                      type: string
+                    kind:
+                      description: Its kind.
+                      type: string
+                    name:
+                      description: Its name.
+                      type: string
+                    namespace:
+                      description: Its namespace.
+                      type: string
+                    slot:
+                      description: The slot it fills with the shared resource.
+                      type: string
+                  required:
+                    - bindingSecret
+                    - kind
+                    - name
+                    - namespace
+                    - slot
+                  type: object
+                resource:
+                  description: The shared resource, in the claim's namespace.
+                  properties:
+                    kind:
+                      description: Its kind, such as `Postgres`.
+                      type: string
+                    name:
+                      description: Its name.
+                      type: string
+                  required:
+                    - kind
+                    - name
+                  type: object
+              required:
+                - consumer
+                - resource
+              type: object
+            status:
+              description: What the shared resource reports about a claim.
+              nullable: true
+              properties:
+                bindingSecret:
+                  description: The Secret, in the claim's namespace, with the tenant's outputs.
+                  nullable: true
+                  type: string
+                conditions:
+                  description: "`Ready`: whether the tenant is ready and its outputs written."
+                  items:
+                    description: >-
+                      Condition contains details for one aspect of the current state of this API Resource.
+                    properties:
+                      lastTransitionTime:
+                        description: >-
+                          lastTransitionTime is the last time the condition transitioned from one status to another. This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                        format: date-time
+                        type: string
+                      message:
+                        description: >-
+                          message is a human readable message indicating details about the transition. This may be an empty string.
+                        type: string
+                      observedGeneration:
+                        description: >-
+                          observedGeneration represents the .metadata.generation that the condition was set based upon. For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date with respect to the current state of the instance.
+                        format: int64
+                        type: integer
+                      reason:
+                        description: >-
+                          reason contains a programmatic identifier indicating the reason for the condition's last transition. Producers of specific condition types may define expected values and meanings for this field, and whether the values are considered a guaranteed API. The value should be a CamelCase string. This field may not be empty.
+                        type: string
+                      status:
+                        description: status of the condition, one of True, False, Unknown.
+                        type: string
+                      type:
+                        description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                        type: string
+                    required:
+                      - lastTransitionTime
+                      - message
+                      - reason
+                      - status
+                      - type
+                    type: object
+                  type: array
+                objects:
+                  description: The objects the claim's tenant rendered, in its namespace.
+                  items:
+                    description: An object an instance rendered and applied, as its status lists it.
+                    properties:
+                      apiVersion:
+                        description: Its `apiVersion`, such as `v1` or `apps/v1`.
+                        type: string
+                      key:
+                        description: The key of its item, for a manifest with `forEach`.
+                        nullable: true
+                        type: string
+                      kind:
+                        description: Its kind, such as `ConfigMap`.
+                        type: string
+                      manifest:
+                        description: The id of the manifest it was rendered from.
+                        type: string
+                      name:
+                        description: Its name, in the instance's namespace.
+                        type: string
+                    required:
+                      - apiVersion
+                      - kind
+                      - manifest
+                      - name
+                    type: object
+                  type: array
+                removingSince:
+                  description: |-
+                    When the claim's entries in the resource's lists were marked for
+                    removal, once its objects were gone.
+                  nullable: true
+                  type: string
+              type: object
+          required:
+            - spec
+          title: ResourceClaim
+          type: object
+      served: true
+      storage: true
+      subresources:
+        status: {}

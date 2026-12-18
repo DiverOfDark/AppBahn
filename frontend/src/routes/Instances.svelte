@@ -65,7 +65,11 @@
   {#if !data}
     <p class="text-secondary" aria-live="polite">Loading instance</p>
   {:else if selected}
-    <InstanceDetail instance={selected} {namespace} {now} />
+    <!-- A view of its own per instance: nothing revealed in one shows in
+         another. -->
+    {#key `${namespace}/${selected.crd}/${selected.name}`}
+      <InstanceDetail instance={selected} {namespace} {now} />
+    {/key}
   {:else}
     <EmptyState title="No such instance">
       There is no {kind} named <code>{name}</code> in {namespace} that your account

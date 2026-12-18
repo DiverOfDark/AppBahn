@@ -111,6 +111,17 @@ pub enum EvalError {
         /// The key it was called with.
         key: String,
     },
+    /// A function the caller gave the environment failed, with its own
+    /// message ([`Env::with_function`], [`Env::with_bound_function`]).
+    ///
+    /// [`Env::with_function`]: crate::Env::with_function
+    /// [`Env::with_bound_function`]: crate::Env::with_bound_function
+    Function {
+        /// The function's name.
+        function: String,
+        /// Why it failed.
+        message: String,
+    },
 }
 
 impl fmt::Display for EvalError {
@@ -124,6 +135,7 @@ impl fmt::Display for EvalError {
             EvalError::Lookup { function, key } => {
                 write!(f, "{function}({key:?}) has no value given")
             }
+            EvalError::Function { function, message } => write!(f, "{function}(): {message}"),
         }
     }
 }

@@ -1,0 +1,14 @@
+# A WebApp built from a private repository over SSH: GitImage signs in
+# with the deploy key in the app's parameters Secret,
+# shop-webapp-parameters, which prerequisites.yaml creates, and
+# connects only to the host whose key knownHosts lists.
+apiVersion: templates.appbahn.cloud/v1
+kind: WebApp
+metadata:
+  name: shop
+  namespace: webapp-git-ssh
+spec:
+  source:
+    git:
+      url: git@git.example.com:acme/shop.git
+      knownHosts: git.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl

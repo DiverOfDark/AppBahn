@@ -1,0 +1,35 @@
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: RabbitmqCluster
+metadata:
+  annotations:
+    appbahn.cloud/manifest: broker
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: rabbitmq
+  name: events
+  namespace: rabbitmq-default
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: RabbitMQ
+    name: events
+spec:
+  image: >-
+    docker.io/library/rabbitmq:4.3.8-management@sha256:232bd41fe23db3dc49f27eb78b978d67e0a1dfd05375a1334a2093df44fee701
+  override:
+    statefulSet:
+      spec:
+        persistentVolumeClaimRetentionPolicy:
+          whenDeleted: Delete
+          whenScaled: Retain
+  persistence:
+    storage: 10Gi
+  replicas: 1
+  resources:
+    limits:
+      memory: 1Gi
+    requests:
+      cpu: 250m
+      memory: 1Gi

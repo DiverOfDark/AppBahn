@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use appbahn_template::Step;
+use kube::Resource;
 use serde_json::Value;
 use serde_saphyr::granit_parser::{Event, Parser, Span};
 
@@ -57,9 +58,9 @@ pub struct Document {
 }
 
 impl Document {
-    /// The value's `apiVersion` and `kind`.
-    pub fn is(&self, api_version: &str, kind: &str) -> bool {
-        self.value["apiVersion"] == api_version && self.value["kind"] == kind
+    /// Whether the value is an object of the kind `K`.
+    pub fn is<K: Resource<DynamicType = ()>>(&self) -> bool {
+        self.value["apiVersion"] == *K::api_version(&()) && self.value["kind"] == *K::kind(&())
     }
 
     /// Where the field at `path` is, or the nearest field around it that

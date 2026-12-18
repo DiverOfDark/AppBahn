@@ -1,0 +1,46 @@
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    appbahn.cloud/manifest: claim
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: volume
+    appbahn.cloud/tier: critical
+  name: media
+  namespace: volume-critical
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: Volume
+    name: media
+spec:
+  accessModes:
+  - ReadWriteMany
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: v1
+data:
+  accessMode: UmVhZFdyaXRlTWFueQ==
+  claimName: bWVkaWE=
+  type: dm9sdW1l
+kind: Secret
+metadata:
+  annotations:
+    appbahn.cloud/contract: volume/v1
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: volume
+  name: media-volume-binding
+  namespace: volume-critical
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: Volume
+    name: media
+type: servicebinding.io/volume

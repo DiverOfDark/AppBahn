@@ -1,0 +1,8 @@
+# A bucket with a long name: the bucket's name keeps its first 26
+# characters.
+apiVersion: templates.appbahn.cloud/v1
+kind: BucketGarage
+metadata:
+  name: media-assets-for-the-product-catalogue
+  namespace: bucket-garage-long-name
+spec: {}

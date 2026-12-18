@@ -19,6 +19,12 @@ controller:
   # What the controller logs, as RUST_LOG filters it.
   logLevel: info
 
+  # How many seconds the controller waits before it looks again at what no
+  # event reports: a failed reconcile, an instance not rendered yet, a
+  # resource still in use while it is deleted, a rendered kind not served
+  # yet. Lower reacts sooner, at the cost of more requests to the API server.
+  retrySeconds: 5
+
   rbac:
     # What the controller may read, apply and delete: the objects templates
     # render and the instances of the kinds templates generate. Templates
@@ -102,3 +108,11 @@ ui:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+
+# The curated templates and contracts, as the chart appbahn-templates of the
+# same release installs them: off unless enabled. Its own values go here too:
+# `templates` and `contracts` to turn some off, `volumeTiers` to set up the
+# tiers of volumes and their StorageClasses, `additionalObjects` to add your
+# own.
+catalog:
+  enabled: false

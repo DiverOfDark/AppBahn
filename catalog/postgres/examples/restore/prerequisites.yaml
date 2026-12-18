@@ -1,0 +1,30 @@
+# What the example needs in its namespace first: the bucket, the Postgres
+# `orders-db` that backs up to it, and one backup of it, taken through
+# CloudNativePG's Barman Cloud plugin.
+apiVersion: templates.appbahn.cloud/v1
+kind: BucketGarage
+metadata:
+  name: backups
+spec: {}
+---
+apiVersion: templates.appbahn.cloud/v1
+kind: Postgres
+metadata:
+  name: orders-db
+spec:
+  dependencies:
+    backup:
+      ref:
+        kind: BucketGarage
+        name: backups
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Backup
+metadata:
+  name: orders-db-first
+spec:
+  cluster:
+    name: orders-db
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io

@@ -26,7 +26,7 @@ use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::{App, now, openapi, router};
-use crate::access::{ClusterReviewer, Reviews, TTL};
+use crate::access::{ClusterReviewer, Reviews};
 use crate::cache::Cache;
 use crate::config::{Config, Oidc};
 use crate::oidc::Provider;
@@ -238,9 +238,12 @@ fn condition(type_: &str, status: &str, reason: &str, message: &str) -> Value {
     })
 }
 
-/// A template whose kind is generated but whose required CRD is missing; a
-/// generated kind whose template is gone; instances of both in `shop`, one
-/// with outputs and one the controller has not reported on; and Secrets.
+/// A template, which can be shared, whose kind is generated but whose
+/// required CRD is missing; a generated kind whose template is gone;
+/// instances of both in `shop`, one with outputs, a dependency, a grant, a
+/// claim, and the Deployment, Service and Ingress it rendered with the
+/// Ingress's Certificate, and one the controller has not reported on; and
+/// Secrets.
 fn objects() -> BTreeMap<&'static str, (u16, Value)> {
     let template = json!({
         "apiVersion": "appbahn.cloud/v1alpha1", "kind": "ResourceTemplate",
@@ -251,6 +254,7 @@ fn objects() -> BTreeMap<&'static str, (u16, Value)> {
             "templateVersion": "1.2.0",
             "requiredCRDs": [{"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster"}],
             "installHint": "helm install cnpg cnpg/cloudnative-pg",
+            "tenancy": {"contract": "store/v1"},
         },
         "status": {"conditions": [
             condition("Accepted", "True", "Accepted", "generated the CRD stores.templates.example.com"),
@@ -280,12 +284,60 @@ fn objects() -> BTreeMap<&'static str, (u16, Value)> {
             "objects": [
                 {"apiVersion": "v1", "kind": "ConfigMap", "name": "shop-db-a", "manifest": "config", "key": "a"},
                 {"apiVersion": "v1", "kind": "Service", "name": "shop-db", "manifest": "service"},
+                {"apiVersion": "apps/v1", "kind": "Deployment", "name": "shop-db", "manifest": "app"},
+                {"apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "name": "shop-db-shop.example.com", "manifest": "domains", "key": "shop.example.com"},
             ],
             "outputs": [
                 {"name": "host", "secret": false, "value": "shop-db.shop"},
                 {"name": "password", "secret": true},
             ],
+            "dependencies": [
+                {"slot": "next", "kind": "Store", "name": "shop-new", "ready": false},
+            ],
         },
+    });
+    let grant = json!({
+        "apiVersion": "appbahn.cloud/v1alpha1", "kind": "ResourceGrant",
+        "metadata": {"name": "shop-db-to-billing", "namespace": "shop", "resourceVersion": "1", "uid": "g1"},
+        "spec": {"resource": {"kind": "Store", "name": "shop-db"}, "to": [{"namespace": "billing"}]},
+    });
+    let claim = json!({
+        "apiVersion": "appbahn.cloud/v1alpha1", "kind": "ResourceClaim",
+        "metadata": {"name": "billing-api-db", "namespace": "shop", "resourceVersion": "1", "uid": "r1"},
+        "spec": {
+            "resource": {"kind": "Store", "name": "shop-db"},
+            "consumer": {"namespace": "billing", "kind": "WebApp", "name": "api", "slot": "db", "bindingSecret": "api-db"},
+        },
+        "status": {"conditions": [condition("Ready", "False", "Waiting", "the tenant is not ready")]},
+    });
+    let deployment = json!({
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": {"name": "shop-db", "namespace": "shop", "resourceVersion": "1", "uid": "d1",
+                     "labels": {"app.kubernetes.io/managed-by": "appbahn", "appbahn.cloud/template": "store"}},
+        "spec": {"replicas": 2, "selector": {}, "template": {"spec": {"containers": [
+            {"name": "store", "image": "ghcr.io/acme/store@sha256:1"}]}}},
+        "status": {"replicas": 2, "updatedReplicas": 2, "readyReplicas": 1},
+    });
+    let labels =
+        json!({"app.kubernetes.io/managed-by": "appbahn", "appbahn.cloud/template": "store"});
+    let service = json!({
+        "apiVersion": "v1", "kind": "Service",
+        "metadata": {"name": "shop-db", "namespace": "shop", "resourceVersion": "1", "uid": "s1", "labels": labels},
+        "spec": {"ports": [{"port": 5432}]},
+    });
+    let ingress = json!({
+        "apiVersion": "networking.k8s.io/v1", "kind": "Ingress",
+        "metadata": {"name": "shop-db-shop.example.com", "namespace": "shop", "resourceVersion": "1", "uid": "n1",
+                     "labels": labels, "annotations": {"cert-manager.io/cluster-issuer": "domains"}},
+        "spec": {"rules": [{"host": "shop.example.com"}], "tls": [{"hosts": ["shop.example.com"]}]},
+    });
+    let certificate = json!({
+        "apiVersion": "cert-manager.io/v1", "kind": "Certificate",
+        "metadata": {"name": "shop-db-shop.example.com-tls", "namespace": "shop", "resourceVersion": "1", "uid": "x1",
+                     "ownerReferences": [{"apiVersion": "networking.k8s.io/v1", "kind": "Ingress",
+                                          "name": "shop-db-shop.example.com", "uid": "n1"}]},
+        "spec": {"dnsNames": ["shop.example.com"], "secretName": "shop-db-shop.example.com-tls"},
+        "status": {"conditions": [condition("Ready", "True", "Ready", "Certificate is up to date and has not expired")]},
     });
     let fresh = json!({
         "apiVersion": "templates.example.com/v1", "kind": "Store",
@@ -331,6 +383,26 @@ fn objects() -> BTreeMap<&'static str, (u16, Value)> {
         ),
         ("/apis/templates.example.com/v1/caches", list(vec![cache])),
         (
+            "/apis/appbahn.cloud/v1alpha1/resourcegrants",
+            list(vec![grant]),
+        ),
+        (
+            "/apis/appbahn.cloud/v1alpha1/resourceclaims",
+            list(vec![claim]),
+        ),
+        ("/apis/apps/v1/deployments", list(vec![deployment])),
+        ("/apis/apps/v1/statefulsets", list(vec![])),
+        ("/apis/apps/v1/daemonsets", list(vec![])),
+        ("/apis/batch/v1/jobs", list(vec![])),
+        ("/apis/batch/v1/cronjobs", list(vec![])),
+        ("/apis/networking.k8s.io/v1/ingresses", list(vec![ingress])),
+        ("/api/v1/services", list(vec![service])),
+        ("/api/v1/persistentvolumeclaims", list(vec![])),
+        (
+            "/apis/cert-manager.io/v1/certificates",
+            list(vec![certificate]),
+        ),
+        (
             "/api/v1/namespaces/shop/secrets/shop-db-binding",
             (
                 200,
@@ -349,8 +421,8 @@ fn objects() -> BTreeMap<&'static str, (u16, Value)> {
 }
 
 /// The stand-in: lists and gets from `objects`, holds every watch open,
-/// allows alice everything and bob nothing, and serves the identity
-/// provider's discovery document.
+/// allows alice everything, carol all but listing claims and Deployments
+/// and bob nothing, and serves the identity provider's discovery document.
 async fn cluster(
     State(cluster): State<Arc<Cluster>>,
     method: Method,
@@ -387,7 +459,11 @@ async fn cluster(
         ),
         (Method::POST, "/apis/authorization.k8s.io/v1/subjectaccessreviews") => {
             let mut review: Value = serde_json::from_slice(&body).unwrap_or_default();
-            let allowed = review["spec"]["user"] == "alice";
+            // Carol may do all alice may but list claims and Deployments.
+            let resource = &review["spec"]["resourceAttributes"]["resource"];
+            let withheld = resource == "resourceclaims" || resource == "deployments";
+            let allowed = review["spec"]["user"] == "alice"
+                || (review["spec"]["user"] == "carol" && !withheld);
             review["status"] = json!({"allowed": allowed});
             json(201, review)
         }
@@ -453,7 +529,7 @@ impl Ui {
                 .expect("a provider"),
             sealer: Sealer::random(),
             cache: Cache::start(client.clone()),
-            reviews: Reviews::new(ClusterReviewer(client), TTL),
+            reviews: Reviews::new(ClusterReviewer(client)),
             kube,
             config,
         });
@@ -652,10 +728,26 @@ async fn every_answer_of_the_api_matches_the_document() {
     let reply = ui
         .get_until("/api/instances?namespace=shop", "alice", |i| {
             i["instances"].as_array().is_some_and(|i| i.len() == 3)
+                && i["instances"][1]["grants"][0].is_object()
+                && i["instances"][1]["claims"][0].is_object()
+                && i["instances"][1]["workloads"][0]["health"] == "healthy"
+                && i["instances"][1]["workloads"][1]["health"] == "progressing"
+                && i["instances"][1]["workloads"][2]["facts"][0]["state"].is_object()
         })
         .await;
     let instances = check(&get, "/api/instances", reply, StatusCode::OK).json();
-    assert_eq!(instances["instances"][1]["reveal"]["allowed"], true);
+    let db = &instances["instances"][1];
+    assert_eq!(db["reveal"]["allowed"], true);
+    assert_eq!(db["dependencies"][0]["crd"], "stores.templates.example.com");
+    assert_eq!(db["dependencies"][0]["readable"], true);
+    assert_eq!(db["grants"][0]["namespaces"], json!(["billing"]));
+    assert_eq!(db["claims"][0]["ready"], false);
+    assert_eq!(db["workloads"][0]["facts"][1]["value"], "5432/TCP");
+    assert_eq!(db["workloads"][1]["facts"][1]["value"], "1 of 2 ready");
+    assert_eq!(
+        db["workloads"][2]["facts"][0]["state"]["text"],
+        "Certificate issued"
+    );
     assert_eq!(instances["instances"][2]["observedGeneration"], Value::Null);
     for query in ["", "?namespace=Not_A_Namespace"] {
         let reply = ui
@@ -663,6 +755,33 @@ async fn every_answer_of_the_api_matches_the_document() {
             .await;
         check(&get, "/api/instances", reply, StatusCode::BAD_REQUEST);
     }
+
+    // Carol sees the grants, and the permission she lacks for the claims,
+    let reply = ui
+        .get_until("/api/instances?namespace=shop", "carol", |i| {
+            i["instances"][1]["grants"][0].is_object()
+        })
+        .await;
+    let instances = check(&get, "/api/instances", reply, StatusCode::OK).json();
+    let db = &instances["instances"][1];
+    assert_eq!(db["claims"], json!([]));
+    assert_eq!(
+        db["claimsDenied"],
+        "list resourceclaims.appbahn.cloud in shop"
+    );
+    assert!(db.get("grantsDenied").is_none(), "{db}");
+    // and the workloads but the Deployment, which she may not list.
+    let kinds: Vec<&Value> = db["workloads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|w| &w["kind"])
+        .collect();
+    assert_eq!(kinds, [&json!("Service"), &json!("Ingress")]);
+    assert_eq!(
+        db["workloadsDenied"],
+        json!(["list deployments.apps in shop"])
+    );
 
     // Bob may see nothing.
     let reply = ui.send(&get, "/api/catalog", Some("bob"), None).await;
@@ -708,7 +827,7 @@ async fn every_answer_of_the_api_matches_the_document() {
         let reply = ui.send(&get, &path, Some("alice"), None).await;
         check(&get, "/api/templates/{name}/manifest", reply, status);
     }
-    assert_eq!(checked, 21);
+    assert_eq!(checked, 22);
 }
 
 #[tokio::test]

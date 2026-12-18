@@ -1,0 +1,6 @@
+# What the example needs in its namespace first: the database it uses.
+apiVersion: templates.appbahn.cloud/v1
+kind: Postgres
+metadata:
+  name: orders-db
+spec: {}

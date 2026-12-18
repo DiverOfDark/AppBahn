@@ -1,0 +1,7 @@
+# A bucket on Ceph with every parameter at its default.
+apiVersion: templates.appbahn.cloud/v1
+kind: BucketCeph
+metadata:
+  name: uploads
+  namespace: bucket-ceph-default
+spec: {}

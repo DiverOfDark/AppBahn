@@ -62,6 +62,10 @@ pub struct Entry {
     /// How to install the operators the template requires.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub install_hint: String,
+    /// The contracts the template provides, such as `s3/v1`: templates that
+    /// provide one contract are its flavours.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub provides: Vec<String>,
 }
 
 /// Whether the controller found every CRD the template requires installed.
@@ -153,6 +157,7 @@ fn entry(template: &ResourceTemplate) -> Entry {
             .map(ToString::to_string)
             .collect(),
         install_hint: template.spec.install_hint.clone().unwrap_or_default(),
+        provides: template.spec.provides.clone(),
     }
 }
 
@@ -257,6 +262,16 @@ mod tests {
                 "group": "templates.appbahn.cloud", "template": "cache", "instances": 3,
             }])
         );
+    }
+
+    #[test]
+    fn an_entry_names_the_contracts_its_template_provides() {
+        let mut t = template(2, condition("True", 2));
+        let json = serde_json::to_value(allowed([&t], Vec::new())).expect("json");
+        assert!(json["templates"][0].get("provides").is_none(), "{json}");
+        t.spec.provides = vec!["s3/v1".into()];
+        let json = serde_json::to_value(allowed([&t], Vec::new())).expect("json");
+        assert_eq!(json["templates"][0]["provides"], json!(["s3/v1"]));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The CRD a template generates: one namespaced kind whose spec is the
-//! template's parameters plus the fields the platform reserves, with the
-//! status every generated kind shares.
+//! template's parameters plus the fields the platform reserves, among them
+//! `dependencies` with a field per slot, with the status every generated
+//! kind shares.
 
 use appbahn_api::{
     CATEGORY, GENERATED_FROM, MANAGED_BY, MANAGER, ResourceTemplateSpec, generated_status_schema,
@@ -9,6 +10,7 @@ use appbahn_template::objects::labels;
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::{
     CustomResourceDefinition, CustomResourceDefinitionSpec,
 };
+use kube::ResourceExt;
 use serde_json::{Value, json};
 
 /// What a generated CRD was last generated from, by [`GENERATED_FROM`].
@@ -21,12 +23,7 @@ pub fn generated_from(crd: &CustomResourceDefinition) -> Option<Value> {
 /// or AppBahn's field manager wrote to it, which survives an edit to the
 /// labels.
 pub fn is_generated(crd: &CustomResourceDefinition) -> bool {
-    crd.metadata
-        .labels
-        .as_ref()
-        .and_then(|l| l.get(MANAGED_BY))
-        .map(String::as_str)
-        == Some(MANAGER)
+    crd.labels().get(MANAGED_BY).is_some_and(|v| v == MANAGER)
         || crd
             .metadata
             .managed_fields
@@ -86,7 +83,7 @@ pub fn generated(
                         ),
                     }],
                     "properties": {
-                        "spec": appbahn_template::spec_schema(parameters),
+                        "spec": appbahn_template::spec_schema(parameters, spec),
                         "status": generated_status_schema(),
                     },
                 }},
@@ -138,6 +135,13 @@ mod tests {
             ready_when: None,
             provides: Vec::new(),
             outputs: Default::default(),
+            conditions: Default::default(),
+            requires: Default::default(),
+            restore_from: Vec::new(),
+            observes: Vec::new(),
+            deletion_policies: Vec::new(),
+            ui: None,
+            tenancy: None,
         }
     }
 
@@ -186,6 +190,81 @@ mod tests {
             schema["openAPIV3Schema"]["x-kubernetes-validations"][0]["rule"],
             "self.metadata.name.size() <= 63"
         );
+    }
+
+    #[test]
+    fn a_stateful_template_retains_by_default_and_keeps_its_rules() {
+        let parameters = json!({"type": "object", "properties": {
+            "storage": {
+                "type": "string",
+                "default": "10Gi",
+                "x-kubernetes-validations": [{
+                    "rule": "quantity(self).compareTo(quantity(oldSelf)) >= 0",
+                    "message": "storage may only grow",
+                }],
+            },
+            "topics": {
+                "type": "array",
+                "x-kubernetes-list-type": "map",
+                "x-kubernetes-list-map-keys": ["name"],
+                "items": {
+                    "type": "object",
+                    "required": ["name"],
+                    "properties": {"name": {"type": "string"}, "partitions": {"type": "integer"}},
+                    "x-kubernetes-validations": [{
+                        "rule": "self.partitions >= oldSelf.partitions",
+                        "message": "partitions may only grow",
+                    }],
+                },
+            },
+        }});
+        let spec_of = |template: &ResourceTemplateSpec| {
+            let crd =
+                serde_json::to_value(generated("store", template, &parameters)).expect("json");
+            crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"].clone()
+        };
+        let plain = spec_of(&spec());
+        assert_eq!(plain["properties"]["deletionPolicy"]["default"], "Delete");
+        for name in ["storage", "topics"] {
+            assert_eq!(
+                plain["properties"][name], parameters["properties"][name],
+                "{name} keeps its rules"
+            );
+        }
+
+        let mut stateful = spec();
+        stateful.manifests = serde_json::from_value(json!([{"id": "data", "template": {
+            "apiVersion": "v1", "kind": "PersistentVolumeClaim",
+            "metadata": {"name": "${resource.metadata.name}"},
+        }}]))
+        .expect("a manifest");
+        let spec = spec_of(&stateful);
+        assert_eq!(spec["properties"]["deletionPolicy"]["default"], "Retain");
+    }
+
+    /// Whether a schema has an empty map the API server would drop, such
+    /// as `properties: {}`.
+    fn empty_map(value: &Value) -> Option<String> {
+        match value {
+            Value::Object(map) => map.iter().find_map(|(k, v)| match v {
+                Value::Object(m) if m.is_empty() => Some(k.clone()),
+                v => empty_map(v).map(|p| format!("{k}.{p}")),
+            }),
+            Value::Array(items) => items.iter().find_map(empty_map),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_generated_crd_has_no_empty_map_the_api_server_would_drop() {
+        for parameters in [
+            json!({"type": "object"}),
+            json!({"type": "object", "properties": {"size": {"type": "string"}}}),
+        ] {
+            let crd = serde_json::to_value(generated("store", &spec(), &parameters)).expect("json");
+            let schema = &crd["spec"]["versions"][0]["schema"];
+            assert_eq!(empty_map(schema), None, "{schema}");
+        }
     }
 
     #[test]

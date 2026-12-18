@@ -1,0 +1,47 @@
+# Every curated template and contract is installed unless it is set to
+# false here: a template by its directory's name, a contract by its file's
+# name without .yaml.
+#   templates:
+#     kafka: false
+#     kafka-topic: false
+#   contracts:
+#     kafka-v1: false
+templates: {}
+contracts: {}
+
+# The tiers of the `volume` template, in order: the first is the default.
+# Each offers the access modes it lists under storageClasses, each with
+# its StorageClass, or "" for the cluster's default StorageClass; a new
+# volume whose tier lists no class for its access mode is refused. A
+# description, if any, shows in the tier's parameter. A volume keeps the
+# class it was created with, so a change applies to the volumes created
+# after it; a tier, once volumes may use it, stays: removing one narrows
+# the template's kind, which AppBahn refuses.
+#   volumeTiers:
+#     - name: standard
+#       description: Replicated block storage
+#       storageClasses:
+#         ReadWriteOnce: ceph-block
+#         ReadWriteMany: cephfs
+#     - name: scratch
+#       storageClasses:
+#         ReadWriteOnce: local-path
+volumeTiers:
+  - name: standard
+    storageClasses:
+      ReadWriteOnce: ""
+      ReadWriteMany: ""
+  - name: critical
+    storageClasses:
+      ReadWriteOnce: ""
+      ReadWriteMany: ""
+
+# Your own templates and contracts, or any other object, installed with the
+# curated ones, as you would apply them.
+#   additionalObjects:
+#     - apiVersion: appbahn.cloud/v1alpha1
+#       kind: ResourceTemplate
+#       metadata:
+#         name: internal-queue
+#       spec: { ... }
+additionalObjects: []

@@ -29,13 +29,14 @@ use appbahn_api::{
 };
 use appbahn_template::{FieldPath, Rendered, objects};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{FieldsV1, ManagedFieldsEntry};
 use kube::api::{
     ApiResource, DeleteParams, DynamicObject, GroupVersionKind, ListParams, Patch, PatchParams,
     PostParams, Preconditions,
 };
 use kube::discovery::Scope;
-use kube::{Api, Client};
-use serde_json::{Value, json};
+use kube::{Api, Client, ResourceExt};
+use serde_json::{Map, Value, json};
 
 /// The annotation `kubectl rollout restart` sets on a pod template.
 pub const RESTARTED_AT: &str = "kubectl.kubernetes.io/restartedAt";
@@ -283,7 +284,7 @@ impl Session<'_> {
         if let Some(refusal) = self.not_ours(&what, &live) {
             return Ok(Err(refusal));
         }
-        let live = if created_not_applied(&live) {
+        let live = if needs_reset(&live) {
             reset_managed_fields(&api, &name, live).await?
         } else {
             live
@@ -368,25 +369,9 @@ impl Session<'_> {
             Err(e) => return Err(e),
         };
         let uid = self.owner["uid"].as_str().unwrap_or_default();
-        let owned = live
-            .metadata
-            .owner_references
-            .iter()
-            .flatten()
-            .any(|o| o.controller == Some(true) && o.uid == uid);
-        let managed = live
-            .metadata
-            .labels
-            .as_ref()
-            .and_then(|l| l.get(MANAGED_BY))
-            .is_some_and(|v| v == MANAGER);
-        let annotation = |k: &str| {
-            live.metadata
-                .annotations
-                .as_ref()
-                .and_then(|a| a.get(k))
-                .cloned()
-        };
+        let owned = controlled_by(&live, uid);
+        let managed = live.labels().get(MANAGED_BY).is_some_and(|v| v == MANAGER);
+        let annotation = |k: &str| live.annotations().get(k).cloned();
         let same_manifest = annotation(MANIFEST_ANNOTATION).as_ref() == Some(&entry.manifest)
             && annotation(KEY_ANNOTATION) == entry.key;
         if !(owned && managed && same_manifest) {
@@ -474,19 +459,40 @@ impl Session<'_> {
     }
 }
 
+/// Whether the object's controller is the object with the uid `uid`.
+pub(crate) fn controlled_by(object: &impl kube::Resource, uid: &str) -> bool {
+    object
+        .meta()
+        .owner_references
+        .iter()
+        .flatten()
+        .any(|o| o.controller == Some(true) && o.uid == uid)
+}
+
 /// The group, version and kind of an `apiVersion` and `kind`.
 pub(crate) fn gvk(api_version: &str, kind: &str) -> GroupVersionKind {
     let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
     GroupVersionKind::gvk(group, version, kind)
 }
 
-/// Clears the record of the fields AppBahn's create set. A create records
-/// its fields under an update, not an apply, and an apply never takes back
-/// what an update set: once cleared, the next apply owns exactly the fields
-/// it sets. The object's own controllers may write to it between the read
-/// and the reset, such as the revision a Deployment gets right after its
-/// create; the reset then reads it again and retries, as long as it is the
-/// same object.
+/// Records the fields AppBahn's create set as applied. A create records its
+/// fields under an update, not an apply, and an apply never takes back what
+/// an update set; nor what an object with no record at all had when first
+/// applied, which the API server gives to `before-first-apply`. Recorded as
+/// AppBahn's apply, a field the template stops setting, such as a list
+/// item, is removed by the next apply.
+///
+/// Earlier versions cleared that record instead, so an object they created
+/// has its fields as of then under `before-first-apply` as well. The fields
+/// AppBahn applies are taken from it, and its others, such as defaults and
+/// what other writers set, stay: a field the template stops setting is
+/// removed, such as the rolling update of a Deployment that turns to
+/// `Recreate`, which the API server refuses alongside it.
+///
+/// The object's own controllers may write to it between the read and the
+/// reset, such as the revision a Deployment gets right after its create;
+/// the reset then reads it again and retries, as long as it is the same
+/// object.
 async fn reset_managed_fields(
     api: &Api<DynamicObject>,
     name: &str,
@@ -496,7 +502,7 @@ async fn reset_managed_fields(
     let mut tries = 0;
     loop {
         let reset = json!({"metadata": {
-            "managedFields": [{}],
+            "managedFields": as_applied(&live),
             "resourceVersion": live.metadata.resource_version,
         }});
         match api
@@ -509,7 +515,7 @@ async fn reset_managed_fields(
                     Some(again) if again.metadata.uid == uid => again,
                     _ => return Err(kube::Error::Api(s)),
                 };
-                if !created_not_applied(&live) {
+                if !needs_reset(&live) {
                     return Ok(live);
                 }
             }
@@ -518,12 +524,101 @@ async fn reset_managed_fields(
     }
 }
 
-/// Whether AppBahn created `object` and has not applied it since: its
-/// fields are recorded as an update by AppBahn's field manager.
-fn created_not_applied(object: &DynamicObject) -> bool {
-    object.metadata.managed_fields.iter().flatten().any(|m| {
-        m.manager.as_deref() == Some(FIELD_MANAGER) && m.operation.as_deref() == Some("Update")
-    })
+/// The manager the API server records the fields of an object under when
+/// it is first applied with no record of its managers.
+const BEFORE_FIRST_APPLY: &str = "before-first-apply";
+
+/// The managed fields of `object` with AppBahn's updates turned into its
+/// apply, or dropped when it has applied already, and the fields of its
+/// apply taken from `before-first-apply`, which is dropped once it has none
+/// left.
+fn as_applied(object: &DynamicObject) -> Vec<ManagedFieldsEntry> {
+    let ours = |m: &ManagedFieldsEntry, operation: &str| {
+        m.manager.as_deref() == Some(FIELD_MANAGER) && m.operation.as_deref() == Some(operation)
+    };
+    let entries = object.metadata.managed_fields.clone().unwrap_or_default();
+    let applied = entries.iter().any(|m| ours(m, "Apply"));
+    let entries: Vec<ManagedFieldsEntry> = entries
+        .into_iter()
+        .filter_map(|mut m| {
+            if ours(&m, "Update") && m.subresource.is_none() {
+                if applied {
+                    return None;
+                }
+                m.operation = Some("Apply".to_owned());
+            }
+            Some(m)
+        })
+        .collect();
+    let fields = |m: &ManagedFieldsEntry| match m.fields_v1.as_ref().map(|f| &f.0) {
+        Some(Value::Object(set)) => set.clone(),
+        _ => Map::new(),
+    };
+    let mine: Vec<_> = entries
+        .iter()
+        .filter(|m| ours(m, "Apply") && m.subresource.is_none())
+        .map(|m| (m.api_version.clone(), fields(m)))
+        .collect();
+    entries
+        .iter()
+        .filter_map(|m| {
+            if m.manager.as_deref() != Some(BEFORE_FIRST_APPLY) || m.subresource.is_some() {
+                return Some(m.clone());
+            }
+            let before = fields(m);
+            let left = mine
+                .iter()
+                .filter(|(version, _)| *version == m.api_version)
+                .fold(before.clone(), |left, (_, set)| without(&left, set));
+            if left == before {
+                Some(m.clone())
+            } else if left.is_empty() {
+                None
+            } else {
+                Some(ManagedFieldsEntry {
+                    fields_v1: Some(FieldsV1(Value::Object(left))),
+                    ..m.clone()
+                })
+            }
+        })
+        .collect()
+}
+
+/// The fields of the set `a` that are not in `b`, both as the API server
+/// records them: a tree whose keys name a field or a list item, in which a
+/// node that is empty, or has the key `.`, is itself in the set.
+fn without(a: &Map<String, Value>, b: &Map<String, Value>) -> Map<String, Value> {
+    let member = |node: &Map<String, Value>| node.is_empty() || node.contains_key(".");
+    let empty = Map::new();
+    let mut left = Map::new();
+    for (key, node) in a.iter().filter(|(key, _)| *key != ".") {
+        let node = node.as_object().unwrap_or(&empty);
+        let Some(other) = b.get(key).map(|o| o.as_object().unwrap_or(&empty)) else {
+            left.insert(key.clone(), Value::Object(node.clone()));
+            continue;
+        };
+        let mut kept = without(node, other);
+        let itself = member(node) && !member(other);
+        if itself && !kept.is_empty() {
+            kept.insert(".".to_owned(), json!({}));
+        }
+        if itself || !kept.is_empty() {
+            left.insert(key.clone(), Value::Object(kept));
+        }
+    }
+    left
+}
+
+/// Whether the record of the fields of `object` needs to be reset: AppBahn
+/// created it and has not applied it since, so its fields are recorded as
+/// an update by AppBahn's field manager, or `before-first-apply` holds
+/// fields AppBahn applies.
+fn needs_reset(object: &DynamicObject) -> bool {
+    object
+        .metadata
+        .managed_fields
+        .as_ref()
+        .is_some_and(|m| *m != as_applied(object))
 }
 
 /// The refusal of a write the API server rejected. Its message may quote
@@ -686,9 +781,116 @@ pub(crate) mod tests {
         assert_eq!(seen[1].2["metadata"]["ownerReferences"][0]["uid"], OWNER);
         assert_eq!(
             seen[2].2["metadata"],
-            json!({"managedFields": [{}], "resourceVersion": "7"})
+            json!({"managedFields": [{"manager": FIELD_MANAGER, "operation": "Apply"}], "resourceVersion": "7"})
         );
         assert_eq!(seen[3].2["metadata"]["uid"], "object-1");
+    }
+
+    #[test]
+    fn a_create_s_fields_become_appbahn_s_apply_and_others_stay() {
+        let object = |entries: Value| -> DynamicObject {
+            serde_json::from_value(json!({
+                "apiVersion": "v1", "kind": "ConfigMap",
+                "metadata": {"name": "shop", "managedFields": entries},
+            }))
+            .expect("an object")
+        };
+        let status = json!({"manager": "k3s", "operation": "Update", "subresource": "status"});
+        let created = object(json!([
+            {"manager": FIELD_MANAGER, "operation": "Update", "fieldsType": "FieldsV1",
+             "fieldsV1": {"f:data": {}}},
+            status,
+        ]));
+        assert_eq!(
+            serde_json::to_value(as_applied(&created)).expect("JSON"),
+            json!([
+                {"manager": FIELD_MANAGER, "operation": "Apply", "fieldsType": "FieldsV1",
+                 "fieldsV1": {"f:data": {}}},
+                status,
+            ])
+        );
+        let both = object(json!([
+            {"manager": FIELD_MANAGER, "operation": "Update"},
+            {"manager": FIELD_MANAGER, "operation": "Apply"},
+        ]));
+        assert_eq!(
+            serde_json::to_value(as_applied(&both)).expect("JSON"),
+            json!([{"manager": FIELD_MANAGER, "operation": "Apply"}])
+        );
+    }
+
+    #[test]
+    fn fields_appbahn_applies_are_taken_from_before_first_apply() {
+        let object = |entries: Value| -> DynamicObject {
+            serde_json::from_value(json!({
+                "apiVersion": "apps/v1", "kind": "Deployment",
+                "metadata": {"name": "shop", "managedFields": entries},
+            }))
+            .expect("an object")
+        };
+        let entry = |manager: &str, operation: &str, fields: Value| {
+            json!({"manager": manager, "operation": operation, "apiVersion": "apps/v1",
+                   "fieldsType": "FieldsV1", "fieldsV1": fields})
+        };
+        let ours = entry(
+            FIELD_MANAGER,
+            "Apply",
+            json!({"f:spec": {
+                "f:replicas": {},
+                "f:strategy": {"f:rollingUpdate": {".": {}, "f:maxSurge": {}}, "f:type": {}},
+                "f:template": {"f:spec": {"f:containers": {
+                    "k:{\"name\":\"app\"}": {".": {}, "f:name": {}},
+                }}},
+            }}),
+        );
+        let legacy = object(json!([
+            entry(
+                BEFORE_FIRST_APPLY,
+                "Update",
+                json!({"f:spec": {
+                    "f:replicas": {},
+                    "f:revisionHistoryLimit": {},
+                    "f:strategy": {"f:rollingUpdate": {".": {}, "f:maxSurge": {}}, "f:type": {}},
+                    "f:template": {"f:spec": {"f:containers": {
+                        "k:{\"name\":\"app\"}": {".": {}, "f:name": {}, "f:terminationMessagePath": {}},
+                    }}},
+                }}),
+            ),
+            ours.clone(),
+        ]));
+        assert!(needs_reset(&legacy));
+        assert_eq!(
+            serde_json::to_value(as_applied(&legacy)).expect("JSON"),
+            json!([
+                entry(
+                    BEFORE_FIRST_APPLY,
+                    "Update",
+                    json!({"f:spec": {
+                        "f:revisionHistoryLimit": {},
+                        "f:template": {"f:spec": {"f:containers": {
+                            "k:{\"name\":\"app\"}": {"f:terminationMessagePath": {}},
+                        }}},
+                    }}),
+                ),
+                ours.clone(),
+            ])
+        );
+
+        let covered = object(json!([
+            entry(
+                BEFORE_FIRST_APPLY,
+                "Update",
+                json!({"f:spec": {"f:replicas": {}}})
+            ),
+            ours.clone(),
+        ]));
+        assert_eq!(
+            serde_json::to_value(as_applied(&covered)).expect("JSON"),
+            json!([ours])
+        );
+
+        let migrated = object(serde_json::to_value(as_applied(&legacy)).expect("JSON"));
+        assert!(!needs_reset(&migrated));
     }
 
     #[tokio::test]

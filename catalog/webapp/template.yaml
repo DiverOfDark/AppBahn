@@ -1,0 +1,557 @@
+# An app that serves HTTP, run as a Deployment with a Service in front of
+# it. It needs no operator.
+#
+# Its `source` is an image, pinned by digest, or a Git repository GitImage
+# builds it from. With `source.git`, the app renders a GitImage for the
+# branch and binds its container to it: GitImage holds the app's pods until
+# the first image exists, starts them with its digest, and rolls the app out
+# on each new image. How to build is the repository's own: the Dockerfile
+# in the source's path, its build arguments' defaults included. The outputs
+# `image` and `commit` name what the app runs.
+#
+# A private repository takes credentials: over HTTPS a `username` and a
+# `password`, such as an access token, over SSH an `identity`, such as a
+# deploy key, and the host's `knownHosts`. The password and the identity
+# are secret parameters: they never sit in the app's spec, but in its
+# parameters Secret, `<app>-webapp-parameters`, labelled
+# `appbahn.cloud/parameters: "true"`, under the keys `source.git.password`
+# and `source.git.identity`. The app renders them, in GitImage's layout,
+# into the Secret `<app>-webapp-git`, which its GitImage reads. A host
+# whose HTTPS certificate a private certificate authority signs takes that
+# authority's certificate in `ca`: the app renders it into the ConfigMap
+# `<app>-webapp-git-ca`, which its GitImage trusts on top of the system's
+# authorities.
+#
+# It uses any number of resources of any contract, each under a name of its
+# own in `dependencies`. Each one's binding Secret is mounted at
+# /bindings/<name> in servicebinding.io's file layout, or at its `mount`.
+# The instance's `env` holds its variables: each value is text, where
+# ${{ deps.<name>.<key> }} reads an output of a resource it uses. Every
+# value lands in the app's env Secret, `<app>-webapp-env`, which the app
+# loads. The pod template carries a digest of the values, so a change to
+# one, such as a rotated password, rolls the app out, and a change to an
+# output no variable reads does not.
+#
+# Its `mounts` mount volumes, resources of the contract volume/v1 in the
+# app's namespace, each named by `volume`: the volume's claim at `path`,
+# read-only with `readOnly: true`. While the app mounts a ReadWriteOnce
+# volume, which one node mounts at a time, it runs one pod, or none with
+# `replicas: 0`, and rolls out with Recreate, and its condition
+# SingleWriter says so; otherwise it rolls out with Kubernetes' default
+# rolling update.
+#
+# Kubernetes checks the app over TCP on its port, or over HTTP at
+# `healthCheck.path`: it sends no traffic to a pod that fails the check,
+# and restarts one that keeps failing it after it started.
+#
+# The app answers HTTPS at <app>.<namespace>.apps.localhost, through an
+# Ingress the cluster's default ingress controller serves, with a
+# certificate cert-manager issues from the ClusterIssuer `apps`, which the
+# Ingress names in cert-manager's annotation. Each of the app's `domains`
+# gets an Ingress of its own, whose certificate comes from the ClusterIssuer
+# `custom-domains` over HTTP-01 once the domain's DNS record points at the
+# app's host. The app's URL is its output `url`, and the records to create
+# its output `dnsRecords`.
+#
+# This template is a reference: adapt it to your cluster. To expose apps
+# under your own domain, edit `apps.localhost` in both hosts of the
+# Ingress `ingress` below; to take certificates from other issuers, edit
+# the two `cert-manager.io/cluster-issuer` annotations; to use an ingress class
+# other than the cluster's default, add `ingressClassName: <class>` to
+# the Ingress's spec. A cluster without Ingress, such as one on the
+# Gateway API, or without cert-manager, replaces these manifests with its
+# own.
+apiVersion: appbahn.cloud/v1alpha1
+kind: ResourceTemplate
+metadata:
+  name: webapp
+spec:
+  crd:
+    group: templates.appbahn.cloud
+    kind: WebApp
+    plural: webapps
+    version: v1
+  templateVersion: 1.3.0
+  parameters:
+    type: object
+    required: [source]
+    properties:
+      source:
+        description: "What the app runs: an image, or a Git repository to build it from. Set one of the two."
+        type: object
+        properties:
+          image:
+            description: "The image to run, pinned by its digest, such as ghcr.io/acme/shop-api@sha256:9f1c…; a new digest rolls the app out."
+            type: string
+            pattern: "^[^\\s@]+@sha256:[a-f0-9]{64}$"
+            example: "ghcr.io/acme/shop-api@sha256:9f1c5e2b7a3d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6a"
+          git:
+            description: "The Git repository GitImage builds the app from: each push to its branch is built, and the app rolls out to the new image. How to build is the repository's: the Dockerfile in path. A private repository takes password over HTTPS, or identity and knownHosts over SSH."
+            type: object
+            required: [url]
+            properties:
+              url:
+                description: "The repository's URL: over HTTPS or HTTP, such as https://github.com/acme/shop.git, or over SSH, such as git@github.com:acme/shop.git or ssh://git@github.com/acme/shop.git."
+                type: string
+                minLength: 1
+                maxLength: 2048
+              username:
+                description: "The user to sign in as over HTTPS, with password. Without it, GitImage signs in as git, which hosts that take an access token as the password accept."
+                type: string
+                minLength: 1
+                maxLength: 255
+              password:
+                description: "The password, or an access token, for a private repository over HTTPS. Secret: its value goes in the app's parameters Secret, <app>-webapp-parameters, labelled appbahn.cloud/parameters: \"true\", under the key source.git.password."
+                type: string
+                x-appbahn-secret: true
+              identity:
+                description: "The private key, in OpenSSH format, for a private repository over SSH, such as a deploy key. Secret: its value goes in the app's parameters Secret under the key source.git.identity. Needs knownHosts."
+                type: string
+                x-appbahn-secret: true
+              knownHosts:
+                description: "The Git host's SSH keys, as a known_hosts file lists them, such as the output of ssh-keyscan github.com. GitImage connects only to a host whose key is here."
+                type: string
+                minLength: 1
+                maxLength: 65536
+              ca:
+                description: "The certificates, in PEM, of the certificate authority that signs the Git host's HTTPS certificate, when the system's authorities do not, such as an internal one. GitImage trusts them on top of the system's, for this repository only."
+                type: string
+                minLength: 1
+                maxLength: 65536
+              branch:
+                description: The branch whose pushes are built and rolled out.
+                type: string
+                minLength: 1
+                maxLength: 255
+                default: main
+              path:
+                description: The directory in the repository that holds the Dockerfile, the build's context.
+                type: string
+                minLength: 1
+                maxLength: 1024
+                default: "."
+            # The password and the identity are not in the app's spec, so
+            # AppBahn checks these rules when the app renders.
+            x-kubernetes-validations:
+              - rule: "!has(self.password) || self.url.startsWith('https://')"
+                message: "source.git.password signs in over HTTPS: give an https URL, as GitImage sends no password over plain HTTP, or for an SSH URL an identity"
+              - rule: "!has(self.identity) || !(self.url.startsWith('https://') || self.url.startsWith('http://'))"
+                message: "source.git.identity signs in over SSH: give an SSH URL, such as git@github.com:acme/shop.git, or over HTTPS a password"
+              - rule: "!has(self.identity) || has(self.knownHosts)"
+                message: "source.git.identity needs source.git.knownHosts: GitImage connects only to a host whose key it knows"
+              - rule: "!has(self.ca) || self.url.startsWith('https://')"
+                message: "source.git.ca is trusted over HTTPS only: give an https URL"
+              - rule: "!has(self.ca) || self.ca.contains('-----BEGIN CERTIFICATE-----')"
+                message: "source.git.ca holds certificates in PEM, each starting with -----BEGIN CERTIFICATE-----"
+        x-kubernetes-validations:
+          - rule: "has(self.image) != has(self.git)"
+            message: "set one of source.image and source.git"
+      port:
+        description: The port the app serves HTTP on. The Service sends port 80 to it.
+        type: integer
+        minimum: 1
+        maximum: 65535
+        default: 8080
+      healthCheck:
+        description: "How Kubernetes checks the app: over HTTP at path, which answers with a status below 400 while the app is healthy. Without it, the app is checked over TCP on its port."
+        type: object
+        required: [path]
+        properties:
+          path:
+            description: The path to check, such as /healthz.
+            type: string
+            pattern: "^/"
+            maxLength: 1024
+      env:
+        description: "The app's environment variables, by name. A value is text, where ${{ deps.<name>.<key> }} reads an output of a resource in dependencies, such as DATABASE_URL: ${{ deps.db.uri }}, and $${{ writes a literal ${{. Every value lands in the app's env Secret."
+        type: object
+        additionalProperties:
+          type: string
+          maxLength: 4096
+        maxProperties: 100
+        default: {}
+        x-kubernetes-validations:
+          - rule: "self.all(k, k.matches('^[A-Za-z_][A-Za-z0-9_]*$'))"
+            message: "a variable's name is letters, digits and _, not starting with a digit"
+      replicas:
+        description: "How many pods run the app: one at most while it mounts a ReadWriteOnce volume."
+        type: integer
+        minimum: 0
+        maximum: 100
+        default: 1
+      size:
+        description: "The CPU and memory each pod gets, unless resources sets them: small requests 100m CPU and 256Mi memory, medium 500m and 512Mi, large 1 CPU and 1Gi. The memory is also its limit; the CPU has no limit."
+        type: string
+        enum: [small, medium, large]
+        default: small
+      resources:
+        description: "Each pod's CPU and memory requests and limits, in place of the size's, as a container's resources hold them. A request left out takes its limit when one is set, or else the size's; a memory limit left out takes the memory request when one is set, or else the size's; the CPU has a limit only when one is set."
+        type: object
+        properties:
+          requests:
+            description: What each pod is guaranteed.
+            type: object
+            properties:
+              cpu:
+                description: CPU, such as 250m or 1.5.
+                type: string
+                pattern: "^[0-9]+(\\.[0-9]+)?m?$"
+                maxLength: 16
+              memory:
+                description: Memory, such as 768Mi.
+                type: string
+                pattern: "^[0-9]+(Ki|Mi|Gi)$"
+                maxLength: 16
+          limits:
+            description: The most each pod may use. A pod using more memory is restarted; one using more CPU is slowed down.
+            type: object
+            properties:
+              cpu:
+                description: CPU, such as 2.
+                type: string
+                pattern: "^[0-9]+(\\.[0-9]+)?m?$"
+                maxLength: 16
+              memory:
+                description: Memory, such as 1Gi.
+                type: string
+                pattern: "^[0-9]+(Ki|Mi|Gi)$"
+                maxLength: 16
+        x-kubernetes-validations:
+          - rule: "!has(self.requests) || !has(self.limits) || !has(self.requests.cpu) || !has(self.limits.cpu) || quantity(self.requests.cpu).compareTo(quantity(self.limits.cpu)) <= 0"
+            message: "resources.requests.cpu may not be above resources.limits.cpu"
+          - rule: "!has(self.requests) || !has(self.limits) || !has(self.requests.memory) || !has(self.limits.memory) || quantity(self.requests.memory).compareTo(quantity(self.limits.memory)) <= 0"
+            message: "resources.requests.memory may not be above resources.limits.memory"
+      domains:
+        description: "Custom domains the app answers at, such as shop.example.com. Each needs a DNS record pointing at the app's own host, which the output dnsRecords names, and gets a certificate over HTTP-01 once the record resolves."
+        type: array
+        maxItems: 16
+        x-kubernetes-list-type: set
+        items:
+          type: string
+          maxLength: 253
+          pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$"
+        default: []
+      mounts:
+        description: "The volumes the app mounts: each the name of a volume in the app's namespace, a resource of the contract volume/v1 such as a Volume, and the absolute path the app finds it at, read-only with readOnly: true. While the app mounts a ReadWriteOnce volume, it runs one pod at a time."
+        type: array
+        maxItems: 16
+        items:
+          type: object
+          required: [volume, path]
+          properties:
+            volume:
+              description: The volume's name, in the app's namespace.
+              type: string
+              x-appbahn-ref: volume/v1
+              pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+              maxLength: 63
+            path:
+              description: The absolute path the app finds the volume at, such as /var/app/data.
+              type: string
+              pattern: "^/"
+              maxLength: 1024
+            readOnly:
+              description: Whether the app mounts the volume read-only.
+              type: boolean
+              default: false
+        default: []
+        x-kubernetes-validations:
+          - rule: "self.all(m, self.exists_one(n, n.path == m.path))"
+            message: "each mount has a path of its own"
+  requires:
+    "*": {}
+  manifests:
+    - id: envSecret
+      template:
+        apiVersion: v1
+        kind: Secret
+        metadata:
+          name: ${resource.metadata.name}-webapp-env
+        type: Opaque
+        stringData: ${expand(params.env)}
+    # The credentials of a private repository, in GitImage's layout:
+    # username and password over HTTPS, identity and known_hosts over SSH.
+    # None while the repository needs none.
+    - id: gitCredentials
+      includeWhen: >-
+        ${has(params.source.git)
+          && (has(params.source.git.password) || has(params.source.git.identity))}
+      template:
+        apiVersion: v1
+        kind: Secret
+        metadata:
+          name: ${resource.metadata.name}-webapp-git
+        type: Opaque
+        stringData:
+          username: "${has(params.source.git.password) ? params.source.git.?username : optional.none()}"
+          password: ${params.source.git.?password}
+          identity: ${params.source.git.?identity}
+          known_hosts: "${has(params.source.git.identity) ? params.source.git.?knownHosts : optional.none()}"
+    # The certificate authority the Git host's HTTPS certificate comes from,
+    # when the app names one, as GitImage reads it.
+    - id: gitCa
+      includeWhen: ${has(params.source.git) && has(params.source.git.ca)}
+      template:
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: ${resource.metadata.name}-webapp-git-ca
+        data:
+          ca.crt: ${params.source.git.ca}
+    - id: gitImage
+      # One GitImage while the app builds from Git, none without. Its spec
+      # names only where the code is, the Secret of its credentials and the
+      # ConfigMap of its host's certificate authority; the repository says
+      # how to build it.
+      forEach: "${has(params.source.git) ? ['git'] : []}"
+      key: ${each}
+      template:
+        apiVersion: gitimage.dev/v1alpha1
+        kind: GitImage
+        metadata:
+          name: ${resource.metadata.name}
+        spec:
+          url: ${params.source.git.url}
+          ref: ${params.source.git.branch}
+          secretRef: >-
+            ${has(params.source.git.password) || has(params.source.git.identity)
+              ? optional.of({'name': resource.metadata.name + '-webapp-git'}) : optional.none()}
+          caBundle: >-
+            ${has(params.source.git.ca)
+              ? optional.of({'configMapKeyRef': {'name': resource.metadata.name + '-webapp-git-ca', 'key': 'ca.crt'}})
+              : optional.none()}
+          build:
+            context: ${params.source.git.path}
+    - id: app
+      template:
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: ${resource.metadata.name}
+          labels:
+            app.kubernetes.io/name: ${resource.metadata.name}
+        spec:
+          # A ReadWriteOnce volume keeps the app at one pod, replaced, not
+          # rolled, on a rollout; otherwise the strategy is Kubernetes'
+          # default, written out so that switching back from Recreate leaves
+          # nothing behind. A volume whose access mode is not known yet
+          # counts as ReadWriteOnce.
+          replicas: >-
+            ${refs['volume/v1'].exists(n,
+                refs['volume/v1'][n].?outputs.?accessMode.orValue('ReadWriteOnce') == 'ReadWriteOnce')
+              ? (params.replicas > 0 ? 1 : 0)
+              : params.replicas}
+          strategy:
+            type: >-
+              ${refs['volume/v1'].exists(n,
+                  refs['volume/v1'][n].?outputs.?accessMode.orValue('ReadWriteOnce') == 'ReadWriteOnce')
+                ? 'Recreate' : 'RollingUpdate'}
+            rollingUpdate: >-
+              ${refs['volume/v1'].exists(n,
+                  refs['volume/v1'][n].?outputs.?accessMode.orValue('ReadWriteOnce') == 'ReadWriteOnce')
+                ? optional.none()
+                : optional.of({'maxSurge': '25%', 'maxUnavailable': '25%'})}
+          selector:
+            matchLabels:
+              app.kubernetes.io/name: ${resource.metadata.name}
+          template:
+            metadata:
+              labels:
+                app.kubernetes.io/name: ${resource.metadata.name}
+              annotations:
+                appbahn.cloud/env-hash: ${digest(expand(params.env))}
+                # Built from Git, the container runs the GitImage's image:
+                # GitImage holds the pods until one exists, gives each pod
+                # its digest, and rolls the app out on each new one.
+                gitimage.dev/image.app: >-
+                  ${has(params.source.git) ? optional.of(resource.metadata.name) : optional.none()}
+            spec:
+              enableServiceLinks: false
+              containers:
+                - name: app
+                  image: "${has(params.source.git) ? 'placeholder' : params.source.image}"
+                  ports:
+                    - name: http
+                      containerPort: ${params.port}
+                  # The variables, and SERVICE_BINDING_ROOT unless they
+                  # set it: a container's env wins over its envFrom.
+                  env: >-
+                    ${'SERVICE_BINDING_ROOT' in params.env ? []
+                      : [{'name': 'SERVICE_BINDING_ROOT', 'value': '/bindings'}]}
+                  envFrom:
+                    - secretRef:
+                        name: ${resource.metadata.name}-webapp-env
+                  # Each value set in resources wins; a request left out
+                  # takes its limit, or the size's; a memory limit left out
+                  # takes the memory request, or the size's; the CPU has a
+                  # limit only when one is set.
+                  resources:
+                    requests:
+                      cpu: >-
+                        ${params.?resources.?requests.?cpu.orValue(
+                          params.?resources.?limits.?cpu.orValue(
+                            {'small': '100m', 'medium': '500m', 'large': '1'}[params.size]))}
+                      memory: >-
+                        ${params.?resources.?requests.?memory.orValue(
+                          params.?resources.?limits.?memory.orValue(
+                            {'small': '256Mi', 'medium': '512Mi', 'large': '1Gi'}[params.size]))}
+                    limits:
+                      cpu: ${params.?resources.?limits.?cpu}
+                      memory: >-
+                        ${params.?resources.?limits.?memory.orValue(
+                          params.?resources.?requests.?memory.orValue(
+                            {'small': '256Mi', 'medium': '512Mi', 'large': '1Gi'}[params.size]))}
+                  # Each check is over HTTP at the health check's path, or
+                  # over TCP on the app's port. The app has a minute to
+                  # start before the liveness check may restart it.
+                  startupProbe:
+                    httpGet: "${has(params.healthCheck) ? optional.of({'path': params.healthCheck.path, 'port': 'http'}) : optional.none()}"
+                    tcpSocket: "${has(params.healthCheck) ? optional.none() : optional.of({'port': 'http'})}"
+                    periodSeconds: 2
+                    failureThreshold: 30
+                  readinessProbe:
+                    httpGet: "${has(params.healthCheck) ? optional.of({'path': params.healthCheck.path, 'port': 'http'}) : optional.none()}"
+                    tcpSocket: "${has(params.healthCheck) ? optional.none() : optional.of({'port': 'http'})}"
+                    periodSeconds: 5
+                  livenessProbe:
+                    httpGet: "${has(params.healthCheck) ? optional.of({'path': params.healthCheck.path, 'port': 'http'}) : optional.none()}"
+                    tcpSocket: "${has(params.healthCheck) ? optional.none() : optional.of({'port': 'http'})}"
+                    periodSeconds: 10
+                    failureThreshold: 3
+                  # Each binding Secret, read-only, and each mount's volume at
+                  # its path, read-only with readOnly.
+                  volumeMounts: >-
+                    ${deps.map(n, {'name': 'binding-' + n, 'readOnly': true,
+                        'mountPath': resource.spec.dependencies[n].?mount.orValue('/bindings/' + n)})
+                      + params.mounts.map(m, m.readOnly
+                        ? {'name': 'volume-' + m.volume, 'mountPath': m.path, 'readOnly': true}
+                        : {'name': 'volume-' + m.volume, 'mountPath': m.path})}
+              # Each binding Secret, and the claim of each volume mounted.
+              volumes: >-
+                ${deps.map(n, {'name': 'binding-' + n, 'secret': {'secretName': deps[n].bindingSecret}})
+                  + refs['volume/v1'].map(n, {'name': 'volume-' + n,
+                      'persistentVolumeClaim': {'claimName': refs['volume/v1'][n].outputs.claimName}})}
+    - id: service
+      template:
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: ${resource.metadata.name}
+        spec:
+          selector:
+            app.kubernetes.io/name: ${resource.metadata.name}
+          ports:
+            - name: http
+              port: 80
+              targetPort: http
+    # The app's own host, <app>.<namespace>.apps.localhost: edit the domain
+    # in both hosts, and the issuer in the annotation.
+    - id: ingress
+      template:
+        apiVersion: networking.k8s.io/v1
+        kind: Ingress
+        metadata:
+          name: ${resource.metadata.name}
+          annotations:
+            cert-manager.io/cluster-issuer: apps
+        spec:
+          rules:
+            - host: ${resource.metadata.name}.${service.metadata.namespace}.apps.localhost
+              http:
+                paths:
+                  - path: /
+                    pathType: Prefix
+                    backend:
+                      service:
+                        name: ${service.metadata.name}
+                        port:
+                          name: http
+          tls:
+            - hosts:
+                - ${resource.metadata.name}.${service.metadata.namespace}.apps.localhost
+              secretName: ${resource.metadata.name}-tls
+    # Each custom domain, with a certificate over HTTP-01: edit the issuer
+    # in the annotation.
+    - id: domains
+      forEach: ${params.domains}
+      key: ${each}
+      template:
+        apiVersion: networking.k8s.io/v1
+        kind: Ingress
+        metadata:
+          name: ${resource.metadata.name}-domain-${each}
+          annotations:
+            cert-manager.io/cluster-issuer: custom-domains
+        spec:
+          rules:
+            - host: ${each}
+              http:
+                paths:
+                  - path: /
+                    pathType: Prefix
+                    backend:
+                      service:
+                        name: ${service.metadata.name}
+                        port:
+                          name: http
+          tls:
+            - hosts:
+                - ${each}
+              secretName: ${resource.metadata.name}-domain-${each}-tls
+  # The app's URL, and the DNS record each custom domain needs: a CNAME to
+  # the app's own host; the image it runs, and built from Git, its
+  # repository and the commit GitImage last rolled the app out to, which
+  # GitImage writes on the pod template with the image's digest.
+  outputs:
+    url: https://${ingress.spec.rules[0].host}
+    dnsRecords: >-
+      ${params.domains.map(d, d + ' CNAME ' + ingress.spec.rules[0].host).join(', ')}
+    image: >-
+      ${!has(params.source.git) ? params.source.image
+        : gitImage.?git.?status.?image.hasValue()
+            && app.spec.template.metadata.?annotations[?'gitimage.dev/digest.app'].hasValue()
+          ? gitImage.git.status.image.split('@')[0] + '@'
+            + app.spec.template.metadata.annotations['gitimage.dev/digest.app']
+          : ''}
+    repository: "${has(params.source.git) ? params.source.git.url : ''}"
+    commit: >-
+      ${has(params.source.git)
+        ? app.spec.template.metadata.?annotations[?'gitimage.dev/revision.app'].orValue('')
+        : ''}
+  conditions:
+    # While GitImage builds a commit of the repository, the step it is at.
+    Building: >-
+      ${has(params.source.git)
+        ? gitImage.?git.?status.?conditions.orValue([])
+            .filter(c, c.type == 'Building' && c.status == 'True')
+            .map(c, 'GitImage builds ' + params.source.git.url + ' at ' + params.source.git.branch + ': ' + string(c.?message.orValue('')))
+            .join(', ')
+        : ''}
+    # Why GitImage's last build failed; the app runs its last image.
+    BuildFailed: >-
+      ${has(params.source.git)
+        ? gitImage.?git.?status.?conditions.orValue([])
+            .filter(c, c.type == 'Failed' && c.status == 'True')
+            .map(c, 'GitImage could not build ' + params.source.git.url + ' at ' + params.source.git.branch + ': ' + string(c.?message.orValue('')))
+            .join(', ')
+        : ''}
+    # While a ReadWriteOnce volume keeps the app at one pod: which volumes,
+    # and the replicas it asks for beyond one.
+    SingleWriter: >-
+      ${cel.bind(rwo,
+          refs['volume/v1'].filter(n,
+            refs['volume/v1'][n].?outputs.?accessMode.orValue('ReadWriteOnce') == 'ReadWriteOnce'),
+          size(rwo) == 0 ? ''
+          : 'the app runs one pod at a time, rolled out with Recreate, since one node at a time mounts its ReadWriteOnce volumes: '
+            + rwo.join(', ')
+            + (params.replicas > 1 ? '; replicas ' + string(params.replicas) + ' is capped at 1' : ''))}
+  # Ready once every pod runs the current pod template and is available,
+  # and built from Git, GitImage rolled the app out to its newest image.
+  readyWhen: >-
+    ${(!has(params.source.git)
+        || gitImage.?git.?status.?image.orValue('').endsWith(
+             '@' + app.spec.template.metadata.?annotations[?'gitimage.dev/digest.app'].orValue('none')))
+      && app.?status.?observedGeneration.orValue(0) >= app.metadata.generation
+      && app.?status.?updatedReplicas.orValue(0) == app.spec.replicas
+      && app.?status.?availableReplicas.orValue(0) == app.spec.replicas
+      && app.?status.?replicas.orValue(0) == app.spec.replicas}

@@ -1,0 +1,14 @@
+# A WebApp at its own host, shop.webapp-exposed.apps.localhost, and at two
+# custom domains. The app is podinfo, which serves on port 9898.
+apiVersion: templates.appbahn.cloud/v1
+kind: WebApp
+metadata:
+  name: shop
+  namespace: webapp-exposed
+spec:
+  source:
+    image: ghcr.io/stefanprodan/podinfo:6.9.2@sha256:cab90e04829cdae73199a8402882a4e3ccaf251b8a0d50bdefede0ab3f6371e7
+  port: 9898
+  domains:
+    - shop.example.com
+    - www.shop.example.com

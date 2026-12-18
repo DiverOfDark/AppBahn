@@ -1,0 +1,56 @@
+---
+apiVersion: garage.rajsingh.info/v1beta1
+kind: GarageBucket
+metadata:
+  annotations:
+    appbahn.cloud/manifest: bucket
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: bucket-garage
+  name: media-assets-for-the-product-catalogue
+  namespace: bucket-garage-long-name
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: BucketGarage
+    name: media-assets-for-the-product-catalogue
+spec:
+  bucketId: ""
+  clusterRef:
+    name: garage
+    namespace: garage
+  deletionPolicy: Retain
+  globalAlias: bucket-garage-long-name-media-assets-for-the-product-c-35221846
+  quotas:
+    maxSize: 10Gi
+---
+apiVersion: garage.rajsingh.info/v1beta1
+kind: GarageKey
+metadata:
+  annotations:
+    appbahn.cloud/manifest: key
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: bucket-garage
+  name: media-assets-for-the-product-catalogue
+  namespace: bucket-garage-long-name
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: BucketGarage
+    name: media-assets-for-the-product-catalogue
+spec:
+  bucketPermissions:
+  - bucketRef:
+      name: media-assets-for-the-product-catalogue
+    read: true
+    write: true
+  clusterRef:
+    name: garage
+    namespace: garage
+  secretTemplate:
+    accessKeyIdKey: accessKeyId
+    name: media-assets-for-the-product-catalogue-garage-key
+    secretAccessKeyKey: secretAccessKey

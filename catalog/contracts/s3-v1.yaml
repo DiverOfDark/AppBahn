@@ -1,0 +1,24 @@
+# An S3-compatible object store bucket, whichever flavour provides it: where
+# to reach it, its region and name, and how to authenticate. With
+# `authMode: keys` the provider writes an access key that may use the
+# bucket; with `authMode: iam` the app's workload identity does, and there
+# are no keys.
+apiVersion: appbahn.cloud/v1alpha1
+kind: Contract
+metadata:
+  name: s3-v1
+spec:
+  description: A bucket in an S3-compatible object store, and how to authenticate to it.
+  keys:
+    - name: endpoint
+    - name: region
+    - name: bucket
+    - name: authMode
+    - name: accessKeyId
+      secret: true
+      when:
+        authMode: keys
+    - name: secretAccessKey
+      secret: true
+      when:
+        authMode: keys

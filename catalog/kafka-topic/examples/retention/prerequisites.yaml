@@ -1,0 +1,6 @@
+# What the example needs in its namespace first: the Kafka it is a topic of.
+apiVersion: templates.appbahn.cloud/v1
+kind: Kafka
+metadata:
+  name: payments-cluster
+spec: {}

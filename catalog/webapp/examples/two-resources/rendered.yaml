@@ -1,0 +1,166 @@
+---
+apiVersion: v1
+data:
+  BACKENDS: b3JkZXJzLWRiLXJ3LHZhbGtleS1zdG9yZWZyb250LWNhY2hl
+  DATABASE_URL: PG1hc2tlZD4=
+  REDIS_URL: cmVkaXM6Ly86PG1hc2tlZD5AdmFsa2V5LXN0b3JlZnJvbnQtY2FjaGU6NjM3OQ==
+kind: Secret
+metadata:
+  annotations:
+    appbahn.cloud/manifest: envSecret
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: webapp
+  name: storefront-webapp-env
+  namespace: webapp-two-resources
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: storefront
+type: Opaque
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    appbahn.cloud/manifest: app
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    app.kubernetes.io/name: storefront
+    appbahn.cloud/template: webapp
+  name: storefront
+  namespace: webapp-two-resources
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: storefront
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: storefront
+  strategy:
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 25%
+    type: RollingUpdate
+  template:
+    metadata:
+      annotations:
+        appbahn.cloud/env-hash: a857a6b52baf1795caf3e1695d759428f3f7e54120ad77fcb822088dad293e2c
+      labels:
+        app.kubernetes.io/name: storefront
+    spec:
+      containers:
+      - env:
+        - name: SERVICE_BINDING_ROOT
+          value: /bindings
+        envFrom:
+        - secretRef:
+            name: storefront-webapp-env
+        image: >-
+          ghcr.io/stefanprodan/podinfo:6.9.2@sha256:cab90e04829cdae73199a8402882a4e3ccaf251b8a0d50bdefede0ab3f6371e7
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 10
+        name: app
+        ports:
+        - containerPort: 9898
+          name: http
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 5
+        resources:
+          limits:
+            memory: 768Mi
+          requests:
+            cpu: 500m
+            memory: 512Mi
+        startupProbe:
+          failureThreshold: 30
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 2
+        volumeMounts:
+        - mountPath: /etc/cache
+          name: binding-cache
+          readOnly: true
+        - mountPath: /bindings/db
+          name: binding-db
+          readOnly: true
+      enableServiceLinks: false
+      volumes:
+      - name: binding-cache
+        secret:
+          secretName: storefront-cache-redis-binding
+      - name: binding-db
+        secret:
+          secretName: orders-db-postgresql-binding
+---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    appbahn.cloud/manifest: service
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: webapp
+  name: storefront
+  namespace: webapp-two-resources
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: storefront
+spec:
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+  selector:
+    app.kubernetes.io/name: storefront
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  annotations:
+    appbahn.cloud/manifest: ingress
+    cert-manager.io/cluster-issuer: apps
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: webapp
+  name: storefront
+  namespace: webapp-two-resources
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: storefront
+spec:
+  rules:
+  - host: storefront.webapp-two-resources.apps.localhost
+    http:
+      paths:
+      - backend:
+          service:
+            name: storefront
+            port:
+              name: http
+        path: /
+        pathType: Prefix
+  tls:
+  - hosts:
+    - storefront.webapp-two-resources.apps.localhost
+    secretName: storefront-tls

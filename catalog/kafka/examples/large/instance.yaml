@@ -1,0 +1,12 @@
+# A large Kafka of three nodes on Kafka 4.2, on volumes of a StorageClass of
+# its own.
+apiVersion: templates.appbahn.cloud/v1
+kind: Kafka
+metadata:
+  name: orders-stream
+  namespace: kafka-large
+spec:
+  size: large
+  storage: 500Gi
+  storageClass: fast-ssd
+  version: "4.2"

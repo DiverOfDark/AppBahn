@@ -1,0 +1,46 @@
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    appbahn.cloud/manifest: claim
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: volume
+    appbahn.cloud/tier: standard
+  name: uploads
+  namespace: volume-default
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: Volume
+    name: uploads
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+data:
+  accessMode: UmVhZFdyaXRlT25jZQ==
+  claimName: dXBsb2Fkcw==
+  type: dm9sdW1l
+kind: Secret
+metadata:
+  annotations:
+    appbahn.cloud/contract: volume/v1
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: volume
+  name: uploads-volume-binding
+  namespace: volume-default
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: Volume
+    name: uploads
+type: servicebinding.io/volume

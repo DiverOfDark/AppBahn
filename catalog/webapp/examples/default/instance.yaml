@@ -1,0 +1,23 @@
+# A WebApp with its database: DATABASE_URL, DB_PASSWORD and a JDBC URL
+# read from the database's outputs, a plain LOG_LEVEL, all in the env
+# Secret, and the binding mounted at /bindings/db. The app is podinfo,
+# which serves on port 9898.
+apiVersion: templates.appbahn.cloud/v1
+kind: WebApp
+metadata:
+  name: shop-api
+  namespace: webapp-default
+spec:
+  source:
+    image: ghcr.io/stefanprodan/podinfo:6.9.2@sha256:cab90e04829cdae73199a8402882a4e3ccaf251b8a0d50bdefede0ab3f6371e7
+  port: 9898
+  dependencies:
+    db:
+      ref:
+        kind: Postgres
+        name: orders-db
+  env:
+    LOG_LEVEL: info
+    DATABASE_URL: ${{ deps.db.uri }}
+    DB_PASSWORD: ${{ deps.db.password }}
+    JDBC_URL: jdbc:postgresql://${{ deps.db.host }}:${{ deps.db.port }}/${{ deps.db.database }}

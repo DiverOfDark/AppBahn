@@ -1,0 +1,13 @@
+# A WebApp built from a private repository over HTTPS: GitImage signs in
+# with the username here and the access token in the app's parameters
+# Secret, shop-webapp-parameters, which prerequisites.yaml creates.
+apiVersion: templates.appbahn.cloud/v1
+kind: WebApp
+metadata:
+  name: shop
+  namespace: webapp-git-https
+spec:
+  source:
+    git:
+      url: https://git.example.com/acme/shop.git
+      username: deploy

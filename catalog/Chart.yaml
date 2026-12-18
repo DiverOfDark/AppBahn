@@ -1,0 +1,8 @@
+# The chart that installs every curated template and contract of this
+# directory. A release packages it at its own version:
+# `helm package catalog --version <version>`.
+apiVersion: v2
+name: appbahn-templates
+description: The curated AppBahn templates and the contracts they provide.
+type: application
+version: "0.0.5"

@@ -1,0 +1,158 @@
+---
+apiVersion: v1
+data:
+  DATABASE_URL: PG1hc2tlZD4=
+  DB_PASSWORD: PG1hc2tlZD4=
+  JDBC_URL: amRiYzpwb3N0Z3Jlc3FsOi8vb3JkZXJzLWRiLXJ3OjU0MzIvYXBw
+  LOG_LEVEL: aW5mbw==
+kind: Secret
+metadata:
+  annotations:
+    appbahn.cloud/manifest: envSecret
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: webapp
+  name: shop-api-webapp-env
+  namespace: webapp-default
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: shop-api
+type: Opaque
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    appbahn.cloud/manifest: app
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    app.kubernetes.io/name: shop-api
+    appbahn.cloud/template: webapp
+  name: shop-api
+  namespace: webapp-default
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: shop-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: shop-api
+  strategy:
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 25%
+    type: RollingUpdate
+  template:
+    metadata:
+      annotations:
+        appbahn.cloud/env-hash: 505af845ca7925ec11197de5f7498ccb0d4e30c003b691867c9ac4b9971234c0
+      labels:
+        app.kubernetes.io/name: shop-api
+    spec:
+      containers:
+      - env:
+        - name: SERVICE_BINDING_ROOT
+          value: /bindings
+        envFrom:
+        - secretRef:
+            name: shop-api-webapp-env
+        image: >-
+          ghcr.io/stefanprodan/podinfo:6.9.2@sha256:cab90e04829cdae73199a8402882a4e3ccaf251b8a0d50bdefede0ab3f6371e7
+        livenessProbe:
+          failureThreshold: 3
+          periodSeconds: 10
+          tcpSocket:
+            port: http
+        name: app
+        ports:
+        - containerPort: 9898
+          name: http
+        readinessProbe:
+          periodSeconds: 5
+          tcpSocket:
+            port: http
+        resources:
+          limits:
+            memory: 256Mi
+          requests:
+            cpu: 100m
+            memory: 256Mi
+        startupProbe:
+          failureThreshold: 30
+          periodSeconds: 2
+          tcpSocket:
+            port: http
+        volumeMounts:
+        - mountPath: /bindings/db
+          name: binding-db
+          readOnly: true
+      enableServiceLinks: false
+      volumes:
+      - name: binding-db
+        secret:
+          secretName: orders-db-postgresql-binding
+---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    appbahn.cloud/manifest: service
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: webapp
+  name: shop-api
+  namespace: webapp-default
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: shop-api
+spec:
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+  selector:
+    app.kubernetes.io/name: shop-api
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  annotations:
+    appbahn.cloud/manifest: ingress
+    cert-manager.io/cluster-issuer: apps
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: webapp
+  name: shop-api
+  namespace: webapp-default
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: shop-api
+spec:
+  rules:
+  - host: shop-api.webapp-default.apps.localhost
+    http:
+      paths:
+      - backend:
+          service:
+            name: shop-api
+            port:
+              name: http
+        path: /
+        pathType: Prefix
+  tls:
+  - hosts:
+    - shop-api.webapp-default.apps.localhost
+    secretName: shop-api-tls

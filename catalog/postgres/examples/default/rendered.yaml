@@ -8,7 +8,7 @@ metadata:
     app.kubernetes.io/managed-by: appbahn
     appbahn.cloud/template: postgres
   name: orders-db
-  namespace: shop
+  namespace: postgres-default
   ownerReferences:
   - apiVersion: templates.appbahn.cloud/v1
     blockOwnerDeletion: true
@@ -27,32 +27,3 @@ spec:
       memory: 512Mi
   storage:
     size: 10Gi
----
-apiVersion: v1
-data:
-  ca.crt: <masked>
-  database: <masked>
-  host: b3JkZXJzLWRiLXJ3
-  password: <masked>
-  port: NTQzMg==
-  sslmode: cmVxdWlyZQ==
-  type: cG9zdGdyZXNxbA==
-  uri: <masked>
-  username: <masked>
-  version: MTg=
-kind: Secret
-metadata:
-  annotations:
-    appbahn.cloud/contract: postgresql/v1
-  labels:
-    app.kubernetes.io/managed-by: appbahn
-    appbahn.cloud/template: postgres
-  name: orders-db-postgresql-binding
-  namespace: shop
-  ownerReferences:
-  - apiVersion: templates.appbahn.cloud/v1
-    blockOwnerDeletion: true
-    controller: true
-    kind: Postgres
-    name: orders-db
-type: servicebinding.io/postgresql

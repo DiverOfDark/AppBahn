@@ -8,11 +8,13 @@
 //!   (`APPBAHN_UI_*`, `APPBAHN_OIDC_*`).
 //! - `appbahn manifests ui [--namespace <namespace>]` prints the UI's
 //!   ServiceAccount and its read-only roles.
-//! - `appbahn render <template> <instance>` prints, as YAML and without a
-//!   cluster, the objects the controller would apply for an instance.
+//! - `appbahn render <instance>` prints, as YAML, the objects the
+//!   controller would apply for an instance, with its template and what it
+//!   reads taken from the cluster of the current kubeconfig.
 //! - `appbahn lint <files>…` runs the controller's checks on templates.
 //! - `appbahn --version` prints the version.
 
+mod cluster;
 mod documents;
 mod lint;
 mod render;
@@ -43,26 +45,25 @@ enum Command {
         #[command(subcommand)]
         of: Option<Manifests>,
     },
-    /// Prints, as YAML and without a cluster, the objects the controller
-    /// would apply for an instance of a template.
+    /// Prints, as YAML, the objects the controller would apply for an
+    /// instance: its template, the contracts and what it reads come from
+    /// the cluster of the kubeconfig's context, and the instance gets its
+    /// defaults and checks from the API server in a dry run.
     Render {
-        /// A YAML file with the ResourceTemplate, and maybe the Contracts it
-        /// provides.
-        template: PathBuf,
-        /// A YAML file with one instance of the template's kind.
+        /// A YAML file with one instance of a kind a template in the
+        /// cluster generates.
         instance: PathBuf,
-        /// A YAML file of objects as the cluster has them, one document per
-        /// object: the rendered objects with the fields the cluster sets,
-        /// such as their status, and the Secrets that secret() reads.
-        #[arg(long, value_name = "FILE")]
-        fixtures: Option<PathBuf>,
-        /// A YAML file with Contracts the template provides; repeatable.
-        #[arg(long = "contracts", value_name = "FILE")]
-        contracts: Vec<PathBuf>,
-        /// Prints the secret values of the binding Secret instead of masking
-        /// them.
+        /// Prints secret values instead of masking them: those of the
+        /// binding Secret, and those of the resources that fill the
+        /// instance's slots.
         #[arg(long)]
         show_secrets: bool,
+        /// The kubeconfig, instead of KUBECONFIG or ~/.kube/config.
+        #[arg(long, value_name = "FILE")]
+        kubeconfig: Option<PathBuf>,
+        /// The kubeconfig's context, instead of its current one.
+        #[arg(long, value_name = "NAME")]
+        context: Option<String>,
     },
     /// Checks templates as the controller does: prints each fault as
     /// <file>:<line>:<column>: <message> and exits 1 when there is one.
@@ -92,17 +93,15 @@ fn main() -> ExitCode {
             of: Some(Manifests::Ui { namespace }),
         } => print(&appbahn_ui::rbac::manifests(&namespace)),
         Command::Render {
-            template,
             instance,
-            fixtures,
-            contracts,
             show_secrets,
+            kubeconfig,
+            context,
         } => render(&render::Request {
-            template,
             instance,
-            fixtures,
-            contracts,
             show_secrets,
+            kubeconfig,
+            context,
         }),
         Command::Lint { files } => {
             let faults = lint::lint(&files);
@@ -120,21 +119,21 @@ fn main() -> ExitCode {
 }
 
 fn render(request: &render::Request) -> ExitCode {
-    let rendering = match render::render(request) {
+    let rendered = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("cannot start the runtime: {e}"))
+        .and_then(|runtime| runtime.block_on(render::render(request)));
+    let rendering = match rendered {
         Ok(rendering) => rendering,
         Err(fault) => {
-            println!("{fault}");
+            eprintln!("appbahn: {fault}");
             return ExitCode::FAILURE;
         }
     };
     let printed = print(&rendering.objects);
     for note in &rendering.notes {
         eprintln!("appbahn: {note}");
-    }
-    if rendering.waiting {
-        eprintln!(
-            "appbahn: give what the cluster would set, such as an object's status or a Secret that secret() reads, in a file of fixtures: --fixtures <file>"
-        );
     }
     if rendering.failed {
         ExitCode::FAILURE

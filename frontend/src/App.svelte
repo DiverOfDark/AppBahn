@@ -1,10 +1,10 @@
 <script lang="ts">
   import { Button, IconButton, Logo } from "@appbahn/design";
+  import { currentTheme, setTheme, type Theme } from "@appbahn/design/theme";
   import Moon from "@lucide/svelte/icons/moon";
   import Sun from "@lucide/svelte/icons/sun";
   import { me, type Me } from "./lib/api";
   import { link, route } from "./lib/router.svelte";
-  import { currentTheme, setTheme, type Theme } from "./lib/theme";
   import Catalog from "./routes/Catalog.svelte";
   import Instances from "./routes/Instances.svelte";
   import SignedOut from "./routes/SignedOut.svelte";
@@ -23,7 +23,7 @@
 
   function toggleTheme() {
     theme = theme === "dark" ? "light" : "dark";
-    setTheme(theme);
+    setTheme("appbahn-theme", theme);
   }
 </script>
 

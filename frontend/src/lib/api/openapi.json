@@ -525,6 +525,13 @@
           "name": {
             "type": "string"
           },
+          "provides": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The contracts the template provides, such as `s3/v1`: templates that\nprovide one contract are its flavours."
+          },
           "reason": {
             "type": "string",
             "description": "The reason of the `Accepted` condition, such as `Conflict`."
@@ -561,6 +568,47 @@
         "properties": {
           "catalog": {
             "$ref": "#/components/schemas/Catalog"
+          }
+        }
+      },
+      "Claim": {
+        "type": "object",
+        "description": "A `ResourceClaim` on an instance: one consumer's tenant of it.",
+        "required": [
+          "name",
+          "namespace",
+          "kind",
+          "consumer",
+          "slot",
+          "ready"
+        ],
+        "properties": {
+          "consumer": {
+            "type": "string",
+            "description": "The consumer's name."
+          },
+          "kind": {
+            "type": "string",
+            "description": "The consumer's kind."
+          },
+          "message": {
+            "type": "string",
+            "description": "Why its tenant is not ready, when it says."
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "The consumer's namespace."
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "Whether its tenant is ready."
+          },
+          "slot": {
+            "type": "string",
+            "description": "The slot the consumer fills with the instance."
           }
         }
       },
@@ -609,6 +657,159 @@
           }
         }
       },
+      "Dependency": {
+        "type": "object",
+        "description": "A resource an instance uses: what fills one of its slots, or one entry\nof a list slot.",
+        "required": [
+          "slot",
+          "kind",
+          "name",
+          "ready",
+          "readable"
+        ],
+        "properties": {
+          "crd": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its kind's CRD name, `<plural>.<group>`, when a template generates\nthe kind."
+          },
+          "entry": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The entry's name, in a list slot."
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its namespace, for a resource another namespace grants."
+          },
+          "readable": {
+            "type": "boolean",
+            "description": "Whether the person may read it, so its own view opens."
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "Whether it is ready, and for a granted resource, the instance's\ntenant of it too."
+          },
+          "slot": {
+            "type": "string",
+            "description": "The slot."
+          }
+        }
+      },
+      "Fact": {
+        "type": "object",
+        "description": "One thing a workload says, such as its image or its URL.",
+        "required": [
+          "label",
+          "value"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Which part of the workload it is about, such as a container's name\nwhen it has several."
+          },
+          "href": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where it links, for a URL."
+          },
+          "label": {
+            "type": "string",
+            "description": "What it is, such as `Image` or `URL`."
+          },
+          "state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FactState",
+                "description": "The state that goes with it, such as a host's certificate."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "FactState": {
+        "type": "object",
+        "description": "The state of something a fact names.",
+        "required": [
+          "health",
+          "text"
+        ],
+        "properties": {
+          "health": {
+            "$ref": "#/components/schemas/Health"
+          },
+          "message": {
+            "type": "string",
+            "description": "Why, when it says."
+          },
+          "text": {
+            "type": "string",
+            "description": "It in words, such as `Certificate issued`."
+          }
+        }
+      },
+      "Grant": {
+        "type": "object",
+        "description": "A `ResourceGrant` that lets other namespaces use an instance.",
+        "required": [
+          "name",
+          "to",
+          "namespaces"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "namespaces": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The namespaces it admits now: those it names, and those whose labels\na selector matches, sorted."
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Its targets as written: a namespace's name, or a label selector\nsuch as `team=shop`."
+          }
+        }
+      },
+      "Health": {
+        "type": "string",
+        "description": "How a workload is doing, in the resource tree's words.",
+        "enum": [
+          "healthy",
+          "progressing",
+          "degraded",
+          "missing"
+        ]
+      },
       "Instance": {
         "type": "object",
         "description": "One instance.",
@@ -624,7 +825,12 @@
           "observedGeneration",
           "conditions",
           "objects",
-          "outputs"
+          "outputs",
+          "volumes",
+          "dependencies",
+          "grants",
+          "claims",
+          "workloads"
         ],
         "properties": {
           "bindingSecret": {
@@ -633,6 +839,20 @@
               "null"
             ],
             "description": "The Secret holding the outputs."
+          },
+          "claims": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Claim"
+            },
+            "description": "The `ResourceClaim`s on it: each other namespace's instance that\nholds a tenant of it, as far as the person may list them."
+          },
+          "claimsDenied": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The permission the person lacks to see its claims, likewise."
           },
           "conditions": {
             "type": "array",
@@ -648,6 +868,13 @@
             "type": "string",
             "description": "When it was created, in RFC 3339."
           },
+          "dependencies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Dependency"
+            },
+            "description": "The resources it uses: what fills each of its slots."
+          },
           "generation": {
             "type": [
               "integer",
@@ -655,6 +882,20 @@
             ],
             "format": "int64",
             "description": "Its `metadata.generation`; null when it has none."
+          },
+          "grants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Grant"
+            },
+            "description": "The `ResourceGrant`s that let other namespaces use it, as far as the\nperson may list them."
+          },
+          "grantsDenied": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The permission the person lacks to see its grants, such as\n`list resourcegrants.appbahn.cloud in data`, for an instance that can\nbe shared."
           },
           "kind": {
             "type": "string"
@@ -705,6 +946,34 @@
           "templateVersion": {
             "type": "string",
             "description": "The template version that last rendered it, empty until then."
+          },
+          "volumes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Volume"
+            },
+            "description": "Its volumes: each claim it renders, as its status lists them with\ntheir requested and actual capacity, StorageClass and\nPersistentVolume, and each claim the objects it rendered own, such\nas an operator's; read live, with their access modes and phase, as\nfar as the person may list claims."
+          },
+          "volumesDenied": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The permission the person lacks to see its claims live, and those\nit did not render, such as `list persistentvolumeclaims in shop`."
+          },
+          "workloads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Workload"
+            },
+            "description": "The workloads it rendered, and those the objects it rendered own,\neach of a common kind but claims, which are among its volumes, read\nlive, as far as the person may list their kinds."
+          },
+          "workloadsDenied": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The permissions the person lacks to see some of its workloads, or\ntheir certificates, such as `list deployments.apps in shop`."
           }
         }
       },
@@ -848,6 +1117,23 @@
           }
         }
       },
+      "Owner": {
+        "type": "object",
+        "description": "The object that owns a workload, as its owner reference names it.",
+        "required": [
+          "kind",
+          "name"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "Its kind, such as `Cluster`."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "RenderedObject": {
         "type": "object",
         "description": "An object an instance rendered and applied, as its status lists it.",
@@ -964,6 +1250,134 @@
           }
         ],
         "description": "A message of the websocket; its `type` names its kind, so later screens\nadd their own."
+      },
+      "Volume": {
+        "type": "object",
+        "description": "One claim of an instance.",
+        "required": [
+          "claim",
+          "accessModes",
+          "health"
+        ],
+        "properties": {
+          "accessModes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Its access modes, such as `ReadWriteOnce`; empty when it is not read\nlive."
+          },
+          "capacity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The capacity its volume has, once bound."
+          },
+          "claim": {
+            "type": "string",
+            "description": "The claim's name, in the instance's namespace."
+          },
+          "health": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Health",
+                "description": "Healthy once bound, Degraded when its volume is lost, else\nProgressing; Missing when the instance rendered it and the cluster\ndoes not hold it; null when it is not read live."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its phase, such as `Bound`, when it is read live."
+          },
+          "requested": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The capacity it requests, such as `10Gi`."
+          },
+          "storageClass": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its StorageClass."
+          },
+          "via": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Owner",
+                "description": "The object that owns it, for a claim the instance did not render\nitself, such as an operator's."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "volume": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The PersistentVolume it is bound to."
+          }
+        }
+      },
+      "Workload": {
+        "type": "object",
+        "description": "One object of a common kind but a claim, or the pods one object owns.",
+        "required": [
+          "kind",
+          "name",
+          "health",
+          "facts"
+        ],
+        "properties": {
+          "facts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Fact"
+            },
+            "description": "What it says about itself, in order."
+          },
+          "health": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Health",
+                "description": "Its health; null for a kind that has none, such as an Ingress."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "description": "Its kind, such as `Deployment`; `Pods` for the pods of one owner."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name; for pods, their owner's."
+          },
+          "via": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Owner",
+                "description": "The object that owns it, for one the instance did not render itself."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       }
     }
   }

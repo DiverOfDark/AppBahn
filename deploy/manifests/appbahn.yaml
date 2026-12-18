@@ -15,7 +15,8 @@ metadata:
 # Source: appbahn/templates/controller-rbac.yaml
 # What the controller may do, and nothing more: install its own CRDs and
 # built-in roles, generate a CRD and its roles per template, report on
-# templates, write binding Secrets, and handle the
+# templates, write binding Secrets, follow instances' volumes, share
+# resources across namespaces through grants and claims, and handle the
 # objects templates render (rbac.renderedKinds).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -40,14 +41,39 @@ rules:
   - apiGroups: [appbahn.cloud]
     resources: [resourcetemplates, contracts]
     verbs: [get, list, watch]
+  # Grants, read when a slot refers to a resource of another namespace, and
+  # the claims each consumer gets there, created, served and deleted.
+  - apiGroups: [appbahn.cloud]
+    resources: [resourcegrants]
+    verbs: [get, list, watch]
+  - apiGroups: [appbahn.cloud]
+    resources: [resourceclaims]
+    verbs: [get, list, watch, create, patch, update, delete]
+  - apiGroups: [appbahn.cloud]
+    resources: [resourceclaims/status]
+    verbs: [get, patch, update]
   - apiGroups: [appbahn.cloud]
     resources: [resourcetemplates/status]
     verbs: [get, patch, update]
   # Binding Secrets, with the outputs of each instance, and the Secrets
-  # instances read, watched so a change to one reconciles its readers.
+  # instances read, watched so a change to one reconciles its readers; the
+  # copies of tenants' credentials, deleted when a slot no longer uses them.
   - apiGroups: [""]
     resources: [secrets]
-    verbs: [get, list, watch, create, patch]
+    verbs: [get, list, watch, create, patch, delete]
+  # A resource in use keeps a finalizer, released when its namespace is
+  # being deleted; grants match namespaces by their labels.
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get]
+  # The claims each instance renders, read for its status, and their
+  # PersistentVolumes, retained or purged by the instance's deletionPolicy.
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [persistentvolumes]
+    verbs: [get, patch]
   # Replicas an autoscaler owns are left to it.
   - apiGroups: [autoscaling]
     resources: [horizontalpodautoscalers]
@@ -109,12 +135,14 @@ spec:
           type: RuntimeDefault
       containers:
         - name: controller
-          image: ghcr.io/diverofdark/appbahn:0.0.4
+          image: ghcr.io/diverofdark/appbahn:0.0.5
           imagePullPolicy: IfNotPresent
           args: [controller]
           env:
             - name: RUST_LOG
               value: "info"
+            - name: APPBAHN_CONTROLLER_RETRY_SECONDS
+              value: "5"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

@@ -4,18 +4,34 @@
 //!
 //! A string holding one expression, `${…}` and nothing else, becomes the
 //! expression's value with its type, so `replicas: ${params.replicas}` is a
-//! number. Expressions inside other text are written into it. Expressions
-//! see the instance's parameters as `params`, the instance as `resource`, and
-//! each manifest's object by its id. A manifest with `forEach` renders one
-//! object per item of its list, each with `each` bound to the item and
-//! identified by its `key`; other manifests see it as a map from key to
-//! object. `secret(name)` reads the keys of a Secret, which the caller
+//! number; one that gives `optional.none()` leaves its field, or its list
+//! item, out. Expressions inside other text are written into it. Expressions
+//! see the instance's parameters as `params`, the instance as `resource`,
+//! what fills its slots as `deps`, which the caller passes in, what its
+//! reference parameters name as `refs`, which the caller passes in with
+//! `deps` (see [`crate::refs`]), and each manifest's object by its id. `expand(map)` expands the `${{ … }}` in a map's values with the
+//! outputs in `deps`, and `digest(x)` hashes a value (see
+//! [`crate::mapping`]). A manifest with `forEach` renders one
+//! object per item of its list, or per entry of a list slot, each with
+//! `each` bound to the item and identified by its `key`; other manifests
+//! see it as a map from key to object. A manifest with `includeWhen`
+//! renders nothing while its condition does not hold. A secret parameter's
+//! value is in `params` once the caller put it in the instance's spec with
+//! [`SecretParameters::fill`], and never in `resource`. `secret(name)` reads the keys of a Secret, which the caller
 //! looks up and passes in: an expression that reads one it was not given
-//! stops with [`Problem::Secret`]. Rendering is deterministic: the same
+//! stops with [`Problem::Secret`]. `randomString(n)` gives n random letters
+//! and digits, from the operating system's secure source of randomness or,
+//! for a render that must be repeatable, a fixed placeholder
+//! ([`Renderer::with_placeholder_random`]). A field it fills is yielded:
+//! drawn when the object is created and kept on every later apply. A
+//! Secret's `stringData` is written into `data`, as the API server keeps
+//! it. Apart from random values, rendering is deterministic: the same
 //! template, instance, objects and Secrets give byte-identical output, and
 //! the order of a list's items changes nothing.
 //!
-//! The outputs render once the instance is ready, each to text. No error
+//! The outputs render once the instance is ready, each to text; the
+//! template's own conditions render whenever the instance renders, each to
+//! a message. No error
 //! shows a value an expression gave, only what kind of value it was, and an
 //! expression that may read a secret value fails without the evaluator's
 //! message, which may quote what it read: so no secret value reaches a
@@ -23,22 +39,58 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use appbahn_api::{ContractRef, ResourceTemplateSpec};
-use appbahn_cel::{Bindings, EvalError, Program, Type, Value as Cel};
+use appbahn_cel::{Bindings, EvalError, Program, Random, Type, Value as Cel};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value};
 
 use crate::check::{self, ForEach, Rejection, Source, expressions, is_call, roots};
+use crate::mapping::{self, EXPAND_FUNCTION};
+use crate::parameters::SecretParameters;
 use crate::path::{FieldPath, at};
+use crate::refs::{self, REFS};
 use crate::secrets::{self, SECRET_FUNCTION};
+use crate::slots::DEPS;
 
 /// The Secrets `secret()` reads, by name: each its keys, with their values.
 pub type Secrets = BTreeMap<String, BTreeMap<String, String>>;
+
+/// The function that draws random letters and digits: `randomString(n)`.
+pub const RANDOM_FUNCTION: &str = "randomString";
+
+/// The characters `randomString()` draws from.
+const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/// `n` characters of [`ALPHABET`], each drawn uniformly from the operating
+/// system's secure source of randomness.
+pub fn secure_random(n: usize) -> String {
+    // The largest multiple of the alphabet's size a byte holds: a byte past
+    // it is drawn again, so every character is as likely.
+    let limit = 256 - 256 % ALPHABET.len();
+    let mut out = String::with_capacity(n);
+    let mut bytes = [0u8; 64];
+    while out.len() < n {
+        getrandom::fill(&mut bytes).expect("the operating system gives random bytes");
+        for &b in &bytes {
+            if usize::from(b) < limit && out.len() < n {
+                out.push(char::from(ALPHABET[usize::from(b) % ALPHABET.len()]));
+            }
+        }
+    }
+    out
+}
 
 /// A template, checked and compiled, ready to render instances.
 pub struct Renderer {
     params: Type,
     resource: Type,
+    deps: Type,
+    /// The template's own conditions, by type: each its expression and
+    /// program.
+    conditions: BTreeMap<String, (String, Program)>,
     /// In the order to apply them.
     manifests: Vec<Compiled>,
     ready_when: Option<(String, Program)>,
@@ -46,6 +98,11 @@ pub struct Renderer {
     provides: Vec<ContractRef>,
     /// The expressions that read a secret value, by their text.
     secret_reads: BTreeSet<String>,
+    /// Where `randomString()` draws from.
+    random: Random,
+    /// The secret parameters, whose values the caller puts in the instance
+    /// with [`SecretParameters::fill`].
+    secret_parameters: SecretParameters,
 }
 
 /// One output, compiled.
@@ -55,6 +112,8 @@ struct Output {
     programs: BTreeMap<String, Program>,
     /// The manifest ids its expressions read.
     reads: BTreeSet<String>,
+    /// What its expressions wait for when a value is not there yet.
+    waits: BTreeSet<String>,
 }
 
 impl fmt::Debug for Renderer {
@@ -72,8 +131,18 @@ struct Compiled {
     programs: BTreeMap<String, Program>,
     /// The manifest ids its expressions read.
     reads: BTreeSet<String>,
+    /// What its expressions wait for when a value is not there yet: the
+    /// manifests it reads, `deps`, and `each` for the entries of a slot.
+    waits: BTreeSet<String>,
+    /// Its own yields and the fields random values fill, as the object
+    /// has them.
     yields: Vec<FieldPath>,
+    /// The keys of a Secret's `stringData` random values fill, which are
+    /// written into its `data`.
+    random_string_data: Vec<String>,
     for_each: Option<ForEach>,
+    /// Its `includeWhen`, without its `${…}`, and its program.
+    include_when: Option<(String, Program)>,
     /// Whether its object holds secret values.
     secret: bool,
 }
@@ -163,22 +232,33 @@ pub enum Unread {
 pub const MAX_SECRETS: usize = 32;
 
 /// Runs `attempt`, a render, with the Secrets read so far: each Secret it
-/// asks for is read with `read`, kept in `secrets`, and the render run again.
+/// asks for, `name` or `<namespace>/<name>`, is read by its name with
+/// `read`, kept in `secrets`, and the render run again. Only the Secrets of
+/// `namespace`, the instance's, may be read.
 pub async fn with_secrets<T, E, F: Future<Output = Result<Read, E>>>(
     secrets: &mut Secrets,
+    namespace: &str,
     mut attempt: impl FnMut(&Secrets) -> Result<T, Problem>,
     mut read: impl FnMut(String) -> F,
 ) -> Result<Result<T, Unread>, E> {
     for _ in 0..=MAX_SECRETS {
         match attempt(secrets) {
             Ok(value) => return Ok(Ok(value)),
-            Err(Problem::Secret { place, name }) => match read(name.clone()).await? {
-                Read::Found(data) => {
-                    secrets.insert(name, data);
+            Err(Problem::Secret { place, name }) => {
+                let found = match name.split_once('/') {
+                    Some((other, bare)) if other != namespace => Read::NotAllowed(format!(
+                        "the Secret {bare} in the namespace {other}; nothing outside the instance's namespace, {namespace}, may be read"
+                    )),
+                    split => read(split.map_or(name.as_str(), |(_, bare)| bare).to_owned()).await?,
+                };
+                match found {
+                    Read::Found(data) => {
+                        secrets.insert(name, data);
+                    }
+                    Read::Missing => return Ok(Err(Unread::Missing { place, name })),
+                    Read::NotAllowed(why) => return Ok(Err(Unread::NotAllowed { place, why })),
                 }
-                Read::Missing => return Ok(Err(Unread::Missing { place, name })),
-                Read::NotAllowed(why) => return Ok(Err(Unread::NotAllowed { place, why })),
-            },
+            }
             Err(problem) => return Ok(Err(Unread::Problem(problem))),
         }
     }
@@ -206,13 +286,23 @@ impl Renderer {
     /// Checks the template and compiles its expressions.
     pub fn new(spec: &ResourceTemplateSpec) -> Result<Renderer, Rejection> {
         let checked = check::check(spec)?;
-        let vars = check::environment(&checked.parameters, &spec.manifests)?;
+        let vars = check::environment(&checked.parameters, spec)?;
         let reads = check::reads(spec)?;
         let mut manifests = Vec::new();
         for i in check::order(spec)? {
             let manifest = &spec.manifests[i];
             let within = at!["manifests", i];
             let for_each = check::for_each(&vars, manifest).map_err(|r| r.within(&within))?;
+            let include_when = check::include_when(&vars, manifest)
+                .map_err(|r| r.within(&within))?
+                .map(|program| {
+                    let text = manifest.include_when.as_deref().unwrap_or_default().trim();
+                    let expr = text
+                        .strip_prefix("${")
+                        .and_then(|t| t.strip_suffix('}'))
+                        .unwrap_or(text);
+                    (expr.to_owned(), program)
+                });
             let env = for_each.as_ref().map_or(&vars.env, |f| &f.env);
             let mut programs = BTreeMap::new();
             for found in check::manifest_expressions(manifest).map_err(|r| r.within(&within))? {
@@ -224,7 +314,7 @@ impl Renderer {
                     entry.insert(program);
                 }
             }
-            let yields = manifest
+            let mut yields: Vec<FieldPath> = manifest
                 .yields
                 .iter()
                 .map(|y| FieldPath::parse(y))
@@ -236,14 +326,35 @@ impl Renderer {
                         "yields"
                     ])
                 })?;
+            let is_secret = secrets::is_secret(manifest);
+            let mut random_string_data = Vec::new();
+            for field in check::random_fields(manifest).map_err(|r| r.within(&within))? {
+                let field = match field.segments() {
+                    [data, key] if is_secret && data == "stringData" => {
+                        random_string_data.push(key.clone());
+                        FieldPath::of(&["data", key])
+                    }
+                    _ => field,
+                };
+                if !yields.contains(&field) {
+                    yields.push(field);
+                }
+            }
+            let mut waits = waits(&reads[i]);
+            if check::slot_of(manifest).is_some() {
+                waits.insert("each".to_owned());
+            }
             manifests.push(Compiled {
                 id: manifest.id.clone(),
                 template: manifest.template.clone(),
                 programs,
                 reads: reads[i].clone(),
+                waits,
                 yields,
+                random_string_data,
                 for_each,
-                secret: !manifest.inline_secrets.is_empty() || secrets::is_secret(manifest),
+                include_when,
+                secret: !manifest.inline_secrets.is_empty() || is_secret,
             });
         }
         let ready_when = match &spec.ready_when {
@@ -274,11 +385,13 @@ impl Renderer {
                     .map_err(|r| r.at(at!["outputs", key]))?;
                 programs.insert(expr.to_owned(), program);
             }
+            let waits = waits(&reads);
             outputs.push(Output {
                 key: key.clone(),
                 text: text.clone(),
                 programs,
                 reads,
+                waits,
             });
         }
         let provides = spec
@@ -287,6 +400,16 @@ impl Renderer {
             .map(|p| ContractRef::parse(p))
             .collect::<Result<_, _>>()
             .map_err(|m| Rejection::new(check::reason::INVALID_CONTRACT, m).at(at!["provides"]))?;
+        let mut conditions = BTreeMap::new();
+        for (type_, text) in &spec.conditions {
+            let expr = expressions(text)
+                .ok()
+                .and_then(|e| e.first().map(|e| (*e).to_owned()))
+                .unwrap_or_default();
+            let program = check::program(&vars.env, &format!("condition {type_:?}"), &expr)
+                .map_err(|r| r.at(at!["conditions", type_]))?;
+            conditions.insert(type_.clone(), (expr, program));
+        }
         let tracer = secrets::Tracer::new(spec);
         let secret_reads = manifests
             .iter()
@@ -303,12 +426,78 @@ impl Renderer {
         Ok(Renderer {
             params: vars.params,
             resource: vars.resource,
+            deps: vars.deps,
+            conditions,
             manifests,
             ready_when,
             outputs,
             provides,
             secret_reads,
+            random: Arc::new(secure_random),
+            secret_parameters: SecretParameters::new(&checked.parameters)?,
         })
+    }
+
+    /// This renderer with `randomString(n)` giving `x` n times in place of
+    /// random characters, so the same input renders the same output.
+    #[must_use]
+    pub fn with_placeholder_random(mut self) -> Renderer {
+        self.random = Arc::new(|n| "x".repeat(n));
+        self
+    }
+
+    /// The template's secret parameters: an instance renders with their
+    /// values once [`SecretParameters::fill`] put them in its spec.
+    pub fn secret_parameters(&self) -> &SecretParameters {
+        &self.secret_parameters
+    }
+
+    /// Whether the template has outputs.
+    pub fn has_outputs(&self) -> bool {
+        !self.outputs.is_empty()
+    }
+
+    /// The types of the template's own conditions.
+    pub fn condition_types(&self) -> impl Iterator<Item = &str> {
+        self.conditions.keys().map(String::as_str)
+    }
+
+    /// Renders the template's own conditions, by type, each to its message,
+    /// over the objects as they exist: an empty message when the condition
+    /// does not hold. A value that is not there yet makes one wait.
+    pub fn conditions(
+        &self,
+        instance: &Value,
+        deps: &Value,
+        observed: &BTreeMap<String, Value>,
+    ) -> BTreeMap<String, Result<String, Problem>> {
+        self.conditions
+            .iter()
+            .map(|(type_, (expr, program))| {
+                let place = format!("condition {type_:?}");
+                let message = self.condition(&place, expr, program, instance, deps, observed);
+                (type_.clone(), message)
+            })
+            .collect()
+    }
+
+    fn condition(
+        &self,
+        place: &str,
+        expr: &str,
+        program: &Program,
+        instance: &Value,
+        deps: &Value,
+        observed: &BTreeMap<String, Value>,
+    ) -> Result<String, Problem> {
+        match self.evaluate(place, expr, program, instance, deps, observed)? {
+            Cel::String(message) => Ok(message),
+            Cel::Null => Ok(String::new()),
+            _ => Err(Problem::Failed {
+                place: place.to_owned(),
+                message: format!("${{{expr}}} did not give a string"),
+            }),
+        }
     }
 
     /// The contracts the template provides, in the order it lists them.
@@ -351,22 +540,67 @@ impl Renderer {
 
     /// The keys of the objects the manifest `id` renders for `instance`, in
     /// order, or `None` for a manifest without `forEach`. They come from the
-    /// instance alone, so they are known before anything is applied.
-    pub fn keys(&self, id: &str, instance: &Value) -> Result<Option<Vec<String>>, Problem> {
+    /// instance alone, and for a list slot from the entries it names, so
+    /// they are known before anything is applied.
+    pub fn keys(
+        &self,
+        id: &str,
+        instance: &Value,
+        deps: &Value,
+    ) -> Result<Option<Vec<String>>, Problem> {
         let manifest = self.known(id)?;
         let Some(for_each) = &manifest.for_each else {
             return Ok(None);
         };
+        if !self.included_compiled(manifest, instance, deps)? {
+            return Ok(Some(Vec::new()));
+        }
         let place = format!("manifest {id:?}");
         let mut bindings = self.bindings(
             &place,
             instance,
+            deps,
             &BTreeSet::new(),
             |_| None,
             &Secrets::new(),
         )?;
         let items = self.items(manifest, for_each, &mut bindings)?;
         Ok(Some(items.into_iter().map(|(k, _)| k).collect()))
+    }
+
+    /// Whether the manifest `id` renders anything for `instance`, with
+    /// `deps`: `false` while its `includeWhen` does not hold, `true` for a
+    /// manifest without one.
+    pub fn included(&self, id: &str, instance: &Value, deps: &Value) -> Result<bool, Problem> {
+        let manifest = self.known(id)?;
+        self.included_compiled(manifest, instance, deps)
+    }
+
+    fn included_compiled(
+        &self,
+        manifest: &Compiled,
+        instance: &Value,
+        deps: &Value,
+    ) -> Result<bool, Problem> {
+        let Some((expr, program)) = &manifest.include_when else {
+            return Ok(true);
+        };
+        let place = format!("manifest {:?} includeWhen", manifest.id);
+        let bindings = self.bindings(
+            &place,
+            instance,
+            deps,
+            &BTreeSet::new(),
+            |_| None,
+            &Secrets::new(),
+        )?;
+        match self.eval(&place, expr, program, &bindings, &waits(&BTreeSet::new()))? {
+            Cel::Bool(included) => Ok(included),
+            _ => Err(Problem::Failed {
+                place,
+                message: format!("${{{expr}}} did not give a bool"),
+            }),
+        }
     }
 
     /// Renders the manifest `id` for `instance`, an object of the template's
@@ -380,28 +614,31 @@ impl Renderer {
         instance: &Value,
         observed: &BTreeMap<String, Value>,
     ) -> Result<Vec<Rendered>, Problem> {
-        self.render_manifest_with(id, instance, observed, &Secrets::new())
+        self.render_manifest_with(id, instance, &Value::Null, observed, &Secrets::new())
     }
 
     /// Renders the manifest `id` as [`Renderer::render_manifest`] does,
-    /// with the Secrets its expressions read with `secret()`.
+    /// with `deps`, what fills the instance's slots, and the Secrets its
+    /// expressions read with `secret()`.
     pub fn render_manifest_with(
         &self,
         id: &str,
         instance: &Value,
+        deps: &Value,
         observed: &BTreeMap<String, Value>,
         secrets: &Secrets,
     ) -> Result<Vec<Rendered>, Problem> {
         let manifest = self.known(id)?;
-        self.render_compiled(manifest, instance, |id| observed.get(id), secrets)
+        self.render_compiled(manifest, instance, deps, |id| observed.get(id), secrets)
     }
 
-    /// Renders the outputs, by key, each to text, with the objects as they
-    /// exist and the Secrets `secret()` reads. Call it once the instance is
-    /// ready. A value that is not there yet makes it wait.
+    /// Renders the outputs, by key, each to text, with `deps`, the objects
+    /// as they exist and the Secrets `secret()` reads. Call it once the
+    /// instance is ready. A value that is not there yet makes it wait.
     pub fn outputs(
         &self,
         instance: &Value,
+        deps: &Value,
         observed: &BTreeMap<String, Value>,
         secrets: &Secrets,
     ) -> Result<BTreeMap<String, String>, Problem> {
@@ -411,17 +648,20 @@ impl Renderer {
             let bindings = self.bindings(
                 &place,
                 instance,
+                deps,
                 &output.reads,
                 |id| observed.get(id),
                 secrets,
             )?;
-            let value = self.fill_text(
-                &output.programs,
-                &output.reads,
-                &output.text,
-                &bindings,
-                &place,
-            )?;
+            let value = self
+                .fill_text(
+                    &output.programs,
+                    &output.waits,
+                    &output.text,
+                    &bindings,
+                    &place,
+                )?
+                .unwrap_or(Value::Null);
             let text = match value {
                 Value::String(s) => s,
                 Value::Null => String::new(),
@@ -445,7 +685,12 @@ impl Renderer {
     /// from `observed` when it is there, else as this plan rendered it, so
     /// `${config.metadata.name}` renders before `config` exists but
     /// `${config.metadata.uid}` waits for it.
-    pub fn render(&self, instance: &Value, observed: &BTreeMap<String, Value>) -> Plan {
+    pub fn render(
+        &self,
+        instance: &Value,
+        deps: &Value,
+        observed: &BTreeMap<String, Value>,
+    ) -> Plan {
         let mut plan = Plan {
             objects: Vec::new(),
             problems: Vec::new(),
@@ -465,6 +710,7 @@ impl Renderer {
             let rendered = self.render_compiled(
                 manifest,
                 instance,
+                deps,
                 |id| observed.get(id).or_else(|| rendered_here.get(id)),
                 &Secrets::new(),
             );
@@ -491,12 +737,33 @@ impl Renderer {
     pub fn ready(
         &self,
         instance: &Value,
+        deps: &Value,
         observed: &BTreeMap<String, Value>,
     ) -> Result<bool, Problem> {
         let Some((expr, program)) = &self.ready_when else {
             return Ok(true);
         };
         let place = "readyWhen";
+        match self.evaluate(place, expr, program, instance, deps, observed)? {
+            Cel::Bool(ready) => Ok(ready),
+            _ => Err(Problem::Failed {
+                place: place.to_owned(),
+                message: format!("${{{expr}}} did not give a bool"),
+            }),
+        }
+    }
+
+    /// The value of `expr`, which reads the manifests it names from
+    /// `observed`.
+    fn evaluate(
+        &self,
+        place: &str,
+        expr: &str,
+        program: &Program,
+        instance: &Value,
+        deps: &Value,
+        observed: &BTreeMap<String, Value>,
+    ) -> Result<Cel, Problem> {
         let reads: BTreeSet<String> = roots(expr)
             .into_iter()
             .filter(|r| self.manifest(r).is_some())
@@ -504,17 +771,12 @@ impl Renderer {
         let bindings = self.bindings(
             place,
             instance,
+            deps,
             &reads,
             |id| observed.get(id),
             &Secrets::new(),
         )?;
-        match self.eval(place, expr, program, &bindings, &reads)? {
-            Cel::Bool(ready) => Ok(ready),
-            _ => Err(Problem::Failed {
-                place: place.to_owned(),
-                message: format!("${{{expr}}} did not give a bool"),
-            }),
-        }
+        self.eval(place, expr, program, &bindings, &waits(&reads))
     }
 
     /// How other manifests read a manifest's objects: its one object, or
@@ -536,11 +798,16 @@ impl Renderer {
         &self,
         manifest: &Compiled,
         instance: &Value,
+        deps: &Value,
         source: impl Fn(&str) -> Option<&'a Value>,
         secrets: &Secrets,
     ) -> Result<Vec<Rendered>, Problem> {
+        if !self.included_compiled(manifest, instance, deps)? {
+            return Ok(Vec::new());
+        }
         let place = format!("manifest {:?}", manifest.id);
-        let mut bindings = self.bindings(&place, instance, &manifest.reads, source, secrets)?;
+        let mut bindings =
+            self.bindings(&place, instance, deps, &manifest.reads, source, secrets)?;
         let Some(for_each) = &manifest.for_each else {
             return Ok(vec![self.render_one(manifest, &bindings, None)?]);
         };
@@ -559,7 +826,20 @@ impl Renderer {
         bindings: &Bindings,
         key: Option<String>,
     ) -> Result<Rendered, Problem> {
-        let object = self.fill(manifest, &manifest.template, bindings, "")?;
+        let mut object = self
+            .fill(manifest, &manifest.template, bindings, "")?
+            .unwrap_or(Value::Null);
+        // A Secret's stringData goes into its data, as the API server keeps
+        // it, so a key the template stops rendering leaves the Secret.
+        let keys: Vec<String> = if is_secret_object(&object) {
+            object["stringData"]
+                .as_object()
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default()
+        } else {
+            manifest.random_string_data.clone()
+        };
+        into_data(&mut object, &keys);
         let named = object["metadata"]["name"]
             .as_str()
             .is_some_and(|n| !n.is_empty());
@@ -582,7 +862,8 @@ impl Renderer {
     }
 
     /// The items of a manifest with `forEach`, each with its key, in the
-    /// order of their keys. A list the instance does not set has no items.
+    /// order of their keys: a list's items, or a list slot's entries. A
+    /// list the instance does not set has no items.
     fn items(
         &self,
         manifest: &Compiled,
@@ -595,8 +876,13 @@ impl Renderer {
             message,
         };
         let missing = |e: &EvalError| MISSING.iter().any(|m| e.to_string().contains(m));
-        let list = match for_each.list_program.eval(bindings) {
+        let list = match for_each
+            .list_program
+            .eval_with_random(bindings, &self.random)
+        {
             Ok(Cel::List(items)) => items,
+            // A list slot's entries, by name.
+            Ok(Cel::Map(entries)) => entries.into_values().collect(),
             Ok(Cel::Null) => Vec::new(),
             Ok(_) => {
                 return Err(failed(format!(
@@ -614,13 +900,15 @@ impl Renderer {
         let mut out: BTreeMap<String, Cel> = BTreeMap::new();
         for item in list {
             bindings.insert("each", item.clone());
-            let key = self.fill_text(
-                &for_each.key_programs,
-                &BTreeSet::new(),
-                &for_each.key,
-                bindings,
-                &key_place,
-            )?;
+            let key = self
+                .fill_text(
+                    &for_each.key_programs,
+                    &BTreeSet::new(),
+                    &for_each.key,
+                    bindings,
+                    &key_place,
+                )?
+                .unwrap_or(Value::Null);
             let key = match key {
                 Value::String(k) if !k.is_empty() => k,
                 other => {
@@ -645,12 +933,14 @@ impl Renderer {
         Ok(out.into_iter().collect())
     }
 
-    /// The variables for an expression at `place` that reads the manifests
-    /// `reads`, each found by `source`.
+    /// The variables for an expression at `place` that reads what `reads`
+    /// names, each manifest found by `source`, and `deps`. What fills a slot
+    /// may be secret, so `deps` and `env` count as secret values.
     fn bindings<'a>(
         &self,
         place: &str,
         instance: &Value,
+        deps: &Value,
         reads: &BTreeSet<String>,
         source: impl Fn(&str) -> Option<&'a Value>,
         secrets: &Secrets,
@@ -665,11 +955,31 @@ impl Renderer {
             .unwrap_or_else(|| Value::Object(Map::new()));
         let params = Cel::from_json(&self.params, &spec)
             .map_err(|e| failed(format!("the instance's spec does not match: {e}")))?;
+        // The instance as the API server has it, without the values of its
+        // secret parameters, which only `params` holds.
+        let stripped;
+        let instance = if self.secret_parameters.list().is_empty() {
+            instance
+        } else {
+            stripped = self.secret_parameters.strip(instance);
+            &stripped
+        };
         let resource = Cel::from_json(&self.resource, instance)
             .map_err(|e| failed(format!("the instance does not match its kind: {e}")))?;
+        let (deps, refs) = refs::split(deps);
+        let given = Cel::from_json(&self.deps, &deps)
+            .map_err(|_| failed("what fills the slots does not match them".to_owned()))?;
+        let referenced = Cel::from_json(&refs::refs_type(), &refs).map_err(|_| {
+            failed("what the references name does not match their contracts".to_owned())
+        })?;
         let mut bindings = Bindings::new()
             .with("params", params)
-            .with("resource", resource);
+            .with("resource", resource)
+            .with(DEPS, given)
+            .with(REFS, referenced);
+        bindings.mark_secret(DEPS);
+        bindings.mark_secret(REFS);
+        mapping::bind(&mut bindings, &deps);
         for id in reads {
             let Some(object) = source(id) else {
                 return Err(Problem::Waiting {
@@ -716,34 +1026,51 @@ impl Renderer {
         bindings: &Bindings,
         reads: &BTreeSet<String>,
     ) -> Result<Cel, Problem> {
-        program.eval(bindings).map_err(|e| {
-            if let EvalError::Lookup { function, key } = &e
-                && function == SECRET_FUNCTION
-            {
-                return Problem::Secret {
-                    place: place.to_owned(),
-                    name: key.clone(),
-                };
-            }
-            let message = e.to_string();
-            let reads_manifest = roots(expr).iter().any(|r| reads.contains(r));
-            if reads_manifest && MISSING.iter().any(|m| message.contains(m)) {
-                Problem::Waiting {
-                    place: place.to_owned(),
-                    reference: expr.trim().to_owned(),
+        program
+            .eval_with_random(bindings, &self.random)
+            .map_err(|e| {
+                if let EvalError::Lookup { function, key } = &e
+                    && function == SECRET_FUNCTION
+                {
+                    return Problem::Secret {
+                        place: place.to_owned(),
+                        name: key.clone(),
+                    };
                 }
-            } else if self.reads_secret(expr, bindings) {
-                Problem::Failed {
-                    place: place.to_owned(),
-                    message: format!("${{{expr}}} failed; {HIDDEN}"),
+                if let EvalError::Function { function, message } = &e
+                    && function == EXPAND_FUNCTION
+                {
+                    // Its messages show no value.
+                    return match mapping::take_waiting() {
+                        Some(dep) => Problem::Waiting {
+                            place: place.to_owned(),
+                            reference: format!("the outputs of the resource {dep:?}"),
+                        },
+                        None => Problem::Failed {
+                            place: place.to_owned(),
+                            message: format!("${{{expr}}}: {message}"),
+                        },
+                    };
                 }
-            } else {
-                Problem::Failed {
-                    place: place.to_owned(),
-                    message: format!("${{{expr}}}: {message}"),
+                let message = e.to_string();
+                let reads_manifest = roots(expr).iter().any(|r| reads.contains(r));
+                if reads_manifest && MISSING.iter().any(|m| message.contains(m)) {
+                    Problem::Waiting {
+                        place: place.to_owned(),
+                        reference: expr.trim().to_owned(),
+                    }
+                } else if self.reads_secret(expr, bindings) {
+                    Problem::Failed {
+                        place: place.to_owned(),
+                        message: format!("${{{expr}}} failed; {HIDDEN}"),
+                    }
+                } else {
+                    Problem::Failed {
+                        place: place.to_owned(),
+                        message: format!("${{{expr}}}: {message}"),
+                    }
                 }
-            }
-        })
+            })
     }
 
     /// The value with every expression in it replaced, at `path` in the
@@ -754,7 +1081,7 @@ impl Renderer {
         value: &Value,
         bindings: &Bindings,
         path: &str,
-    ) -> Result<Value, Problem> {
+    ) -> Result<Option<Value>, Problem> {
         let at = |p: &str| {
             if p.is_empty() {
                 format!("manifest {:?}", manifest.id)
@@ -765,14 +1092,15 @@ impl Renderer {
         match value {
             Value::String(text) if text.contains("${") => {
                 let place = at(path);
-                self.fill_text(&manifest.programs, &manifest.reads, text, bindings, &place)
+                self.fill_text(&manifest.programs, &manifest.waits, text, bindings, &place)
             }
-            Value::Array(items) => items
-                .iter()
-                .enumerate()
-                .map(|(i, item)| self.fill(manifest, item, bindings, &format!("{path}[{i}]")))
-                .collect::<Result<Vec<_>, _>>()
-                .map(Value::Array),
+            Value::Array(items) => {
+                let mut out = Vec::new();
+                for (i, item) in items.iter().enumerate() {
+                    out.extend(self.fill(manifest, item, bindings, &format!("{path}[{i}]"))?);
+                }
+                Ok(Some(Value::Array(out)))
+            }
             Value::Object(map) => {
                 let mut out = Map::new();
                 for (key, item) in map {
@@ -781,11 +1109,13 @@ impl Renderer {
                     } else {
                         format!("{path}.{key}")
                     };
-                    out.insert(key.clone(), self.fill(manifest, item, bindings, &child)?);
+                    if let Some(filled) = self.fill(manifest, item, bindings, &child)? {
+                        out.insert(key.clone(), filled);
+                    }
                 }
-                Ok(Value::Object(out))
+                Ok(Some(Value::Object(out)))
             }
-            other => Ok(other.clone()),
+            other => Ok(Some(other.clone())),
         }
     }
 
@@ -796,18 +1126,23 @@ impl Renderer {
         text: &str,
         bindings: &Bindings,
         place: &str,
-    ) -> Result<Value, Problem> {
+    ) -> Result<Option<Value>, Problem> {
         let failed = |message: String| Problem::Failed {
             place: place.to_owned(),
             message,
         };
         let exprs = expressions(text).map_err(&failed)?;
+        let whole = matches!(exprs.as_slice(), [expr] if text.len() == expr.len() + 3);
         let mut values = Vec::new();
         for expr in &exprs {
             let program = programs
                 .get(*expr)
                 .ok_or_else(|| failed(format!("${{{expr}}} was not compiled")))?;
             let value = self.eval(place, expr, program, bindings, reads)?;
+            if whole && matches!(value, Cel::Optional(None)) {
+                // `optional.none()` as a whole value: the field is left out.
+                return Ok(None);
+            }
             let json = value.to_json().map_err(|e| {
                 failed(if self.reads_secret(expr, bindings) {
                     format!("${{{expr}}} gave a value with no JSON form; {HIDDEN}")
@@ -817,10 +1152,8 @@ impl Renderer {
             })?;
             values.push(json);
         }
-        if let ([expr], [value]) = (exprs.as_slice(), values.as_slice())
-            && text.len() == expr.len() + 3
-        {
-            return Ok(value.clone());
+        if let (true, [value]) = (whole, values.as_slice()) {
+            return Ok(Some(value.clone()));
         }
         let mut out = String::new();
         let mut rest = 0;
@@ -841,8 +1174,17 @@ impl Renderer {
             rest = body + expr.len() + 1;
         }
         out.push_str(&text[rest..]);
-        Ok(Value::String(out))
+        Ok(Some(Value::String(out)))
     }
+}
+
+/// What an expression that reads the manifests `reads` waits for: those,
+/// and what fills the slots and the references.
+fn waits(reads: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut waits = reads.clone();
+    waits.insert(DEPS.to_owned());
+    waits.insert(REFS.to_owned());
+    waits
 }
 
 /// Whether the list a `forEach` starts from is absent from the instance.
@@ -856,6 +1198,37 @@ fn absent(source: &Source, bindings: &Bindings) -> bool {
         },
         Source::Unknown => false,
     }
+}
+
+/// Moves the keys of a Secret's `stringData` into its `data`, encoded, as
+/// the API server stores them, so the live Secret has the field that is
+/// kept; `stringData` goes when nothing is left in it.
+fn into_data(object: &mut Value, keys: &[String]) {
+    if keys.is_empty() {
+        return;
+    }
+    for key in keys {
+        let from = FieldPath::of(&["stringData", key]);
+        if !from.get(object).is_some_and(Value::is_string) {
+            continue;
+        }
+        let Some(Value::String(text)) = from.remove(object) else {
+            continue;
+        };
+        FieldPath::of(&["data", key]).set(object, Value::String(STANDARD.encode(text)));
+    }
+    let emptied = object
+        .get("stringData")
+        .and_then(Value::as_object)
+        .is_some_and(Map::is_empty);
+    if emptied && let Some(map) = object.as_object_mut() {
+        map.remove("stringData");
+    }
+}
+
+/// Whether `object` is a Secret.
+fn is_secret_object(object: &Value) -> bool {
+    object["apiVersion"] == "v1" && object["kind"] == "Secret"
 }
 
 /// Why a failed expression's message is missing.
@@ -941,6 +1314,111 @@ mod tests {
             .collect()
     }
 
+    fn with_random() -> ResourceTemplateSpec {
+        template(
+            json!([
+                {"id": "password", "template": {
+                    "apiVersion": "v1", "kind": "Secret",
+                    "metadata": {"name": "${resource.metadata.name}-password"},
+                    "stringData": {"password": "${randomString(32)}", "user": "${params.size}"},
+                }},
+                {"id": "config", "template": {
+                    "apiVersion": "v1", "kind": "ConfigMap",
+                    "metadata": {"name": "${resource.metadata.name}"},
+                    "data": {"token": "t-${randomString(4)}", "size": "${params.size}"},
+                }, "yields": ["data.size"]},
+            ]),
+            None,
+        )
+    }
+
+    #[test]
+    fn a_random_field_is_yielded_so_it_is_drawn_once_and_kept() {
+        let renderer = Renderer::new(&with_random()).expect("a renderer");
+        let config = renderer
+            .render_manifest("config", &instance(), &BTreeMap::new())
+            .expect("rendered")
+            .remove(0);
+        assert_eq!(
+            config.yields,
+            [
+                FieldPath::of(&["data", "size"]),
+                FieldPath::of(&["data", "token"])
+            ]
+        );
+        let token = config.object["data"]["token"].as_str().expect("a token");
+        assert!(token.starts_with("t-") && token.len() == 6, "{token}");
+
+        // A live Secret keeps its keys in data, so a random key of
+        // stringData is rendered there, and that is the field yielded.
+        let password = renderer
+            .render_manifest("password", &instance(), &BTreeMap::new())
+            .expect("rendered")
+            .remove(0);
+        assert_eq!(password.yields, [FieldPath::of(&["data", "password"])]);
+        assert!(
+            password.object.get("stringData").is_none(),
+            "{}",
+            password.object
+        );
+        assert_eq!(password.object["data"]["user"], STANDARD.encode("large"));
+        let encoded = password.object["data"]["password"]
+            .as_str()
+            .expect("encoded");
+        let decoded = String::from_utf8(STANDARD.decode(encoded).expect("base64")).expect("text");
+        assert_eq!(decoded.len(), 32);
+        assert!(
+            decoded.bytes().all(|b| b.is_ascii_alphanumeric()),
+            "{decoded}"
+        );
+    }
+
+    #[test]
+    fn a_placeholder_renders_the_same_every_time_and_stringdata_can_go() {
+        let mut spec = with_random();
+        spec.manifests[0].template["stringData"] = json!({"password": "${randomString(3)}"});
+        let renderer = Renderer::new(&spec)
+            .expect("a renderer")
+            .with_placeholder_random();
+        let render = || {
+            renderer
+                .render(&instance(), &Value::Null, &BTreeMap::new())
+                .objects
+        };
+        let objects = render();
+        assert_eq!(objects, render());
+        assert_eq!(objects[0].object["data"], json!({"password": "eHh4"}));
+        assert!(objects[0].object.get("stringData").is_none());
+        assert_eq!(objects[1].object["data"]["token"], "t-xxxx");
+    }
+
+    #[test]
+    fn a_manifest_reads_the_instance_s_namespace() {
+        let spec = template(
+            json!([{"id": "config", "template": {
+                "apiVersion": "v1", "kind": "ConfigMap",
+                "metadata": {"name": "${resource.metadata.__namespace__ + '-' + resource.metadata.name}"},
+            }}]),
+            None,
+        );
+        let plan = Renderer::new(&spec).expect("a renderer").render(
+            &instance(),
+            &json!({}),
+            &BTreeMap::new(),
+        );
+        assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+        assert_eq!(plan.objects[0].object["metadata"]["name"], "prod-shop");
+    }
+
+    #[test]
+    fn the_secure_source_draws_letters_and_digits_anew_each_time() {
+        let first = secure_random(32);
+        assert_eq!(first.len(), 32);
+        assert!(first.bytes().all(|b| ALPHABET.contains(&b)), "{first}");
+        assert_ne!(first, secure_random(32));
+        assert_eq!(secure_random(256).len(), 256);
+    }
+
     #[test]
     fn manifests_render_after_the_ones_they_read() {
         let renderer = Renderer::new(&web()).expect("a renderer");
@@ -1011,7 +1489,7 @@ mod tests {
     #[test]
     fn a_plan_renders_names_ahead_but_waits_for_values_that_need_the_cluster() {
         let renderer = Renderer::new(&web()).expect("a renderer");
-        let plan = renderer.render(&instance(), &BTreeMap::new());
+        let plan = renderer.render(&instance(), &Value::Null, &BTreeMap::new());
         assert_eq!(
             plan.objects
                 .iter()
@@ -1061,22 +1539,33 @@ mod tests {
         let renderer = Renderer::new(&web()).expect("a renderer");
         let app = |status: Value| observed(&[("app", json!({"status": status}))]);
         assert_eq!(
-            renderer.ready(&instance(), &app(json!({"availableReplicas": 2}))),
+            renderer.ready(
+                &instance(),
+                &Value::Null,
+                &app(json!({"availableReplicas": 2}))
+            ),
             Ok(true)
         );
         assert_eq!(
-            renderer.ready(&instance(), &app(json!({"availableReplicas": 1}))),
+            renderer.ready(
+                &instance(),
+                &Value::Null,
+                &app(json!({"availableReplicas": 1}))
+            ),
             Ok(false)
         );
         assert_eq!(
-            renderer.ready(&instance(), &app(json!({}))),
+            renderer.ready(&instance(), &Value::Null, &app(json!({}))),
             Err(Problem::Waiting {
                 place: "readyWhen".into(),
                 reference: "app.status.availableReplicas == params.replicas".into(),
             })
         );
         let plain = Renderer::new(&template(json!([]), None)).expect("a renderer");
-        assert_eq!(plain.ready(&instance(), &BTreeMap::new()), Ok(true));
+        assert_eq!(
+            plain.ready(&instance(), &Value::Null, &BTreeMap::new()),
+            Ok(true)
+        );
     }
 
     #[test]
@@ -1266,16 +1755,23 @@ mod tests {
             json!({"partitions": "1", "queue": "shop"})
         );
         assert_eq!(
-            renderer.keys("topics", &queue(&["orders", "payments"])),
+            renderer.keys("topics", &queue(&["orders", "payments"]), &Value::Null),
             Ok(Some(vec!["orders".to_owned(), "payments".to_owned()]))
         );
-        assert_eq!(renderer.keys("index", &queue(&["orders"])), Ok(None));
+        assert_eq!(
+            renderer.keys("index", &queue(&["orders"]), &Value::Null),
+            Ok(None)
+        );
     }
 
     #[test]
     fn the_order_of_the_items_changes_nothing() {
         let renderer = Renderer::new(&topics()).expect("a renderer");
-        let first = renderer.render(&queue(&["orders", "payments", "audit"]), &BTreeMap::new());
+        let first = renderer.render(
+            &queue(&["orders", "payments", "audit"]),
+            &Value::Null,
+            &BTreeMap::new(),
+        );
         let mut reordered = queue(&["audit", "orders", "payments"]);
         // The same items, each with its own partitions, in another order.
         reordered["spec"]["topics"] = json!([
@@ -1283,8 +1779,11 @@ mod tests {
             {"name": "orders", "partitions": 1},
             {"name": "payments", "partitions": 2},
         ]);
-        assert_eq!(renderer.render(&reordered, &BTreeMap::new()), first);
-        let fewer = renderer.render(&queue(&["orders", "audit"]), &BTreeMap::new());
+        assert_eq!(
+            renderer.render(&reordered, &Value::Null, &BTreeMap::new()),
+            first
+        );
+        let fewer = renderer.render(&queue(&["orders", "audit"]), &Value::Null, &BTreeMap::new());
         assert_eq!(
             names(&fewer.objects),
             [
@@ -1299,7 +1798,7 @@ mod tests {
         let renderer = Renderer::new(&topics()).expect("a renderer");
         assert_eq!(renderer.ids().collect::<Vec<_>>(), ["topics", "index"]);
         let instance = queue(&["orders", "payments"]);
-        let plan = renderer.render(&instance, &BTreeMap::new());
+        let plan = renderer.render(&instance, &Value::Null, &BTreeMap::new());
         assert_eq!(
             plan.problems,
             [Problem::Waiting {
@@ -1320,7 +1819,7 @@ mod tests {
             json!({"orders": "shop-orders", "orders-uid": "u-orders", "count": "2"})
         );
         assert_eq!(
-            renderer.ready(&instance, &observed(&[("topics", live)])),
+            renderer.ready(&instance, &Value::Null, &observed(&[("topics", live)])),
             Ok(true)
         );
 
@@ -1351,7 +1850,10 @@ mod tests {
             renderer.render_manifest("topics", &none, &BTreeMap::new()),
             Ok(Vec::new())
         );
-        assert_eq!(renderer.keys("topics", &none), Ok(Some(Vec::new())));
+        assert_eq!(
+            renderer.keys("topics", &none, &Value::Null),
+            Ok(Some(Vec::new()))
+        );
     }
 
     fn provider() -> ResourceTemplateSpec {
@@ -1390,14 +1892,14 @@ mod tests {
             json!({"metadata": {"name": "shop"}, "data": {"port": "5432"}}),
         )]);
         assert_eq!(
-            renderer.outputs(&shop, &BTreeMap::new(), &Secrets::new()),
+            renderer.outputs(&shop, &Value::Null, &BTreeMap::new(), &Secrets::new()),
             Err(Problem::Waiting {
                 place: "output \"port\"".into(),
                 reference: "server".into()
             })
         );
         assert_eq!(
-            renderer.outputs(&shop, &live, &Secrets::new()),
+            renderer.outputs(&shop, &Value::Null, &live, &Secrets::new()),
             Err(Problem::Secret {
                 place: "output \"uri\"".into(),
                 name: "shop-app".into()
@@ -1411,7 +1913,9 @@ mod tests {
                 .collect(),
         )]
         .into();
-        let outputs = renderer.outputs(&shop, &live, &secrets).expect("outputs");
+        let outputs = renderer
+            .outputs(&shop, &Value::Null, &live, &secrets)
+            .expect("outputs");
         assert_eq!(
             outputs,
             [
@@ -1447,7 +1951,7 @@ mod tests {
         )]
         .into();
         let problem = renderer
-            .outputs(&shop, &live, &secrets)
+            .outputs(&shop, &Value::Null, &live, &secrets)
             .expect_err("a map in text");
         assert!(problem.to_string().contains("gives a map"), "{problem}");
         assert!(!problem.to_string().contains("s3cret"), "{problem}");
@@ -1460,7 +1964,7 @@ mod tests {
         );
         let renderer = Renderer::new(&spec).expect("a renderer");
         let problem = renderer
-            .outputs(&shop, &live, &secrets)
+            .outputs(&shop, &Value::Null, &live, &secrets)
             .expect_err("not a timestamp");
         assert!(problem.to_string().contains("is not shown"), "{problem}");
         assert!(!problem.to_string().contains("s3cret"), "{problem}");
@@ -1474,7 +1978,7 @@ mod tests {
         let mut lacking = queue(&["orders"]);
         lacking["spec"]["topics"] = json!([{"name": "orders"}]);
         let problem = renderer
-            .keys("topics", &lacking)
+            .keys("topics", &lacking, &Value::Null)
             .expect_err("an item lacks the field the filter reads");
         assert!(
             matches!(&problem, Problem::Failed { place, .. } if place == "manifest \"topics\" forEach"),
@@ -1487,6 +1991,265 @@ mod tests {
         );
         let mut none = queue(&[]);
         none["spec"] = json!({});
-        assert_eq!(renderer.keys("topics", &none), Ok(Some(Vec::new())));
+        assert_eq!(
+            renderer.keys("topics", &none, &Value::Null),
+            Ok(Some(Vec::new()))
+        );
+    }
+
+    /// A template with an optional slot `backup` whose `store` renders only
+    /// while the slot is filled, or `params.size` is `large`.
+    fn optional_store() -> ResourceTemplateSpec {
+        let mut spec = template(
+            json!([
+                {"id": "db", "template": {
+                    "apiVersion": "v1", "kind": "ConfigMap",
+                    "metadata": {"name": "${resource.metadata.name}"},
+                }},
+                {"id": "store", "includeWhen": "${has(deps.backup) || params.size == 'large'}",
+                 "template": {
+                    "apiVersion": "v1", "kind": "ConfigMap",
+                    "metadata": {"name": "${resource.metadata.name}-store"},
+                    "data": {"db": "${db.metadata.name}"},
+                }},
+            ]),
+            None,
+        );
+        spec.requires.insert(
+            "backup".to_owned(),
+            serde_json::from_value(json!({"contract": "toy/v1", "optional": true}))
+                .expect("a slot"),
+        );
+        spec
+    }
+
+    #[test]
+    fn a_manifest_renders_only_while_its_include_when_holds() {
+        let renderer = Renderer::new(&optional_store()).expect("compiles");
+        let orders = |size: &str| json!({"metadata": {"name": "orders"}, "spec": {"size": size}});
+        let filled = json!({"backup": {"bindingSecret": "b", "outputs": {}}});
+        let names = |plan: Plan| -> Vec<String> {
+            assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+            plan.objects
+                .iter()
+                .map(|o| {
+                    o.object["metadata"]["name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned()
+                })
+                .collect()
+        };
+        assert_eq!(
+            names(renderer.render(&orders("small"), &Value::Null, &BTreeMap::new())),
+            ["orders"]
+        );
+        assert_eq!(
+            names(renderer.render(&orders("small"), &filled, &BTreeMap::new())),
+            ["orders", "orders-store"]
+        );
+        assert_eq!(
+            names(renderer.render(&orders("large"), &Value::Null, &BTreeMap::new())),
+            ["orders", "orders-store"]
+        );
+        assert_eq!(
+            renderer.included("store", &orders("small"), &Value::Null),
+            Ok(false)
+        );
+        assert_eq!(
+            renderer.included("store", &orders("small"), &filled),
+            Ok(true)
+        );
+        assert_eq!(
+            renderer.included("db", &orders("small"), &Value::Null),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn include_when_is_one_bool_over_the_spec_and_slots_and_nothing_reads_its_manifest() {
+        let refused = |change: &dyn Fn(&mut ResourceTemplateSpec)| {
+            let mut spec = optional_store();
+            change(&mut spec);
+            let r = crate::check(&spec).expect_err("refused");
+            assert_eq!(r.reason, check::reason::INVALID_INCLUDE_WHEN, "{r}");
+            r.message
+        };
+        let set = |text: &'static str| {
+            move |spec: &mut ResourceTemplateSpec| {
+                spec.manifests[1].include_when = Some(text.to_owned());
+            }
+        };
+        assert!(refused(&set("${params.size}")).contains("not bool"));
+        assert!(refused(&set("${db.metadata.name != ''}")).contains("reads \"db\""));
+        assert!(refused(&set("on ${has(deps.backup)}")).contains("one expression"));
+        assert!(refused(&set("${randomString(1) == 'a'}")).contains("calls randomString()"));
+        let read = refused(&|spec: &mut ResourceTemplateSpec| {
+            spec.manifests[0].template["data"] = json!({"store": "${store.metadata.name}"});
+            spec.manifests.swap(0, 1);
+        });
+        assert!(read.contains("reads \"store\""), "{read}");
+        let ready = refused(&|spec: &mut ResourceTemplateSpec| {
+            spec.ready_when = Some("${has(store.data)}".to_owned());
+        });
+        assert!(ready.starts_with("readyWhen reads \"store\""), "{ready}");
+    }
+
+    #[test]
+    fn a_field_whose_expression_gives_no_value_is_left_out() {
+        let spec = template(
+            json!([{"id": "config", "template": {
+                "apiVersion": "v1", "kind": "ConfigMap",
+                "metadata": {"name": "c"},
+                "data": {
+                    "size": "${params.size != '' ? optional.of(params.size) : optional.none()}",
+                    "note": "size: ${params.size}",
+                },
+                "list": ["a", "${params.size != '' ? optional.of('b') : optional.none()}"],
+            }}]),
+            None,
+        );
+        let renderer = Renderer::new(&spec).expect("compiles");
+        let render = |size: &str| {
+            let instance = json!({"metadata": {"name": "c"}, "spec": {"size": size}});
+            renderer
+                .render_manifest("config", &instance, &BTreeMap::new())
+                .expect("renders")[0]
+                .object
+                .clone()
+        };
+        let set = render("large");
+        assert_eq!(set["data"], json!({"size": "large", "note": "size: large"}));
+        assert_eq!(set["list"], json!(["a", "b"]));
+        let unset = render("");
+        assert_eq!(unset["data"], json!({"note": "size: "}));
+        assert_eq!(unset["list"], json!(["a"]));
+    }
+
+    /// A template with a route for large instances, an output of no
+    /// contract and a condition of its own.
+    fn exposed() -> ResourceTemplateSpec {
+        let mut spec = template(
+            json!([
+                {"id": "route", "forEach": "${params.size == 'large' ? ['route'] : []}",
+                 "key": "${each}", "template": {
+                    "apiVersion": "v1", "kind": "ConfigMap",
+                    "metadata": {"name": "${resource.metadata.name}-route"},
+                    "data": {"host": "${resource.metadata.name}.apps.example.com"},
+                }},
+            ]),
+            None,
+        );
+        spec.outputs = BTreeMap::from([(
+            "url".to_owned(),
+            "${'route' in route ? 'https://' + route['route'].data.host : ''}".to_owned(),
+        )]);
+        spec.conditions = BTreeMap::from([(
+            "Unrouted".to_owned(),
+            "${'route' in route ? '' : 'no route: ' + params.size}".to_owned(),
+        )]);
+        spec
+    }
+
+    #[test]
+    fn an_output_needs_no_contract() {
+        let renderer = Renderer::new(&exposed()).expect("a renderer");
+        assert!(renderer.provides().is_empty());
+        assert!(renderer.has_outputs());
+        let route = renderer
+            .render_manifest("route", &instance(), &BTreeMap::new())
+            .expect("rendered")
+            .remove(0);
+        assert_eq!(
+            route.object["data"],
+            json!({"host": "shop.apps.example.com"})
+        );
+        let routed = observed(&[(
+            "route",
+            json!({"route": {"data": {"host": "shop.apps.example.com"}}}),
+        )]);
+        assert_eq!(
+            renderer.outputs(&instance(), &Value::Null, &routed, &Secrets::new()),
+            Ok(BTreeMap::from([(
+                "url".to_owned(),
+                "https://shop.apps.example.com".to_owned()
+            )]))
+        );
+    }
+
+    #[test]
+    fn a_template_condition_gives_its_message_while_it_holds_and_waits_for_what_it_reads() {
+        let renderer = Renderer::new(&exposed()).expect("a renderer");
+        assert_eq!(renderer.condition_types().collect::<Vec<_>>(), ["Unrouted"]);
+        let waiting = renderer.conditions(&instance(), &Value::Null, &BTreeMap::new());
+        assert!(
+            matches!(&waiting["Unrouted"], Err(Problem::Waiting { reference, .. }) if reference == "route"),
+            "{waiting:?}"
+        );
+        let none = observed(&[("route", json!({}))]);
+        assert_eq!(
+            renderer.conditions(&instance(), &Value::Null, &none)["Unrouted"],
+            Ok("no route: large".to_owned())
+        );
+        let routed = observed(&[(
+            "route",
+            json!({"route": {"metadata": {"name": "shop-route"}}}),
+        )]);
+        assert_eq!(
+            renderer.conditions(&instance(), &Value::Null, &routed)["Unrouted"],
+            Ok(String::new())
+        );
+    }
+
+    #[test]
+    fn a_secret_parameter_renders_from_its_value_into_a_secret_and_never_into_resource() {
+        let spec: ResourceTemplateSpec = serde_json::from_value(json!({
+            "crd": {"group": "templates.example.com", "kind": "Repo", "plural": "repos", "version": "v1"},
+            "templateVersion": "1.0.0",
+            "parameters": {"type": "object", "required": ["token"], "properties": {
+                "url": {"type": "string"},
+                "token": {"type": "string", "x-appbahn-secret": true},
+            }},
+            "manifests": [{"id": "creds", "template": {
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": {"name": "${resource.metadata.name}-creds",
+                    "annotations": {"hash": "${digest(params.token)}"}},
+                "stringData": {"token": "${params.token}", "broken": "${params.token + string(1 / (size(params.token) - 3))}"},
+            }}],
+        }))
+        .expect("a template");
+        let renderer = Renderer::new(&spec).expect("a renderer");
+        let secret = renderer.secret_parameters();
+        assert_eq!(secret.list()[0].key(), "token");
+        let instance = json!({"metadata": {"name": "app"}, "spec": {"url": "https://x"}});
+        assert_eq!(
+            secret.fill(&instance, &BTreeMap::new()),
+            Err(crate::parameters::Refused::Missing("token".to_owned()))
+        );
+        let values = BTreeMap::from([("token".to_owned(), "s3cret".to_owned())]);
+        let filled = secret.fill(&instance, &values).expect("filled");
+        let objects = renderer
+            .render_manifest("creds", &filled, &BTreeMap::new())
+            .expect("rendered");
+        let object = &objects[0].object;
+        assert_eq!(object["data"]["token"], json!(STANDARD.encode("s3cret")));
+        assert_ne!(object["metadata"]["annotations"]["hash"], "s3cret");
+        // A failing expression that reads it shows nothing of it.
+        let three = BTreeMap::from([("token".to_owned(), "abc".to_owned())]);
+        let failed = renderer
+            .render_manifest(
+                "creds",
+                &secret.fill(&instance, &three).expect("filled"),
+                &BTreeMap::new(),
+            )
+            .expect_err("a division by zero");
+        assert!(failed.to_string().contains(HIDDEN), "{failed}");
+        assert!(!failed.to_string().contains("abc"), "{failed}");
+        // `resource` has no field for it: the value is in `params` alone.
+        let mut reading = spec.clone();
+        reading.manifests[0].template["metadata"]["annotations"]["token"] =
+            json!("${resource.spec.token}");
+        let r = Renderer::new(&reading).expect_err("no such field");
+        assert!(r.message.contains("undefined field 'token'"), "{r}");
     }
 }

@@ -1,10 +1,12 @@
-# A large Postgres 16: three servers, with failover to a replica.
+# A large Postgres 16: three servers, with failover to a replica, on volumes
+# of the StorageClass fast-ssd.
 apiVersion: templates.appbahn.cloud/v1
 kind: Postgres
 metadata:
   name: ledger
-  namespace: payments
+  namespace: postgres-large
 spec:
   size: large
   storage: 200Gi
+  storageClass: fast-ssd
   version: 16

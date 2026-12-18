@@ -1,0 +1,56 @@
+---
+apiVersion: garage.rajsingh.info/v1beta1
+kind: GarageBucket
+metadata:
+  annotations:
+    appbahn.cloud/manifest: bucket
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: bucket-garage
+  name: uploads
+  namespace: bucket-garage-default
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: BucketGarage
+    name: uploads
+spec:
+  bucketId: ""
+  clusterRef:
+    name: garage
+    namespace: garage
+  deletionPolicy: Retain
+  globalAlias: bucket-garage-default-uploads-9a7edd68
+  quotas:
+    maxSize: 10Gi
+---
+apiVersion: garage.rajsingh.info/v1beta1
+kind: GarageKey
+metadata:
+  annotations:
+    appbahn.cloud/manifest: key
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: bucket-garage
+  name: uploads
+  namespace: bucket-garage-default
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: BucketGarage
+    name: uploads
+spec:
+  bucketPermissions:
+  - bucketRef:
+      name: uploads
+    read: true
+    write: true
+  clusterRef:
+    name: garage
+    namespace: garage
+  secretTemplate:
+    accessKeyIdKey: accessKeyId
+    name: uploads-garage-key
+    secretAccessKeyKey: secretAccessKey

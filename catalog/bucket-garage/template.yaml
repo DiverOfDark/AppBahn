@@ -1,0 +1,118 @@
+# A bucket on Garage, through the Garage operator: one `GarageBucket` per
+# instance, and one `GarageKey` that may read and write it and nothing
+# else, whose credentials land in a binding Secret that follows the
+# contract s3/v1.
+#
+# The platform runs the Garage cluster: a `GarageCluster` named `garage` in
+# the namespace `garage`, serving S3 on its default port and region, and a
+# `GarageReferenceGrant` there that lets `GarageBucket`s and `GarageKey`s
+# of the app namespaces use it. A platform that runs Garage elsewhere
+# changes `clusterRef`, `endpoint` and `region` here.
+#
+# Garage names buckets across the whole cluster, so the bucket is named
+# `<namespace>-<instance>`, cut to 54 characters, and the first 8 hex digits
+# of the digest of `<namespace>/<instance>`, which keep two namespaces whose
+# names run together apart: at most the 63 characters S3 allows, the same
+# on every render, and the same for an instance made again with its name,
+# which finds the bucket it kept.
+# The Garage operator takes over a bucket that is already there only by its
+# ID: an instance made again with a name whose bucket was kept reports
+# BucketFailed, which names the bucket's ID, until its `bucketId` names it.
+# The Garage operator deletes no bucket that holds objects, so an instance
+# can only keep its bucket: its `deletionPolicy` is `Retain`. Deleting an
+# instance, or its namespace, deletes its key and keeps the bucket and its
+# objects in Garage.
+apiVersion: appbahn.cloud/v1alpha1
+kind: ResourceTemplate
+metadata:
+  name: bucket-garage
+spec:
+  crd:
+    group: templates.appbahn.cloud
+    kind: BucketGarage
+    plural: bucketgarages
+    version: v1
+  templateVersion: 1.0.0
+  requiredCRDs:
+    - apiVersion: garage.rajsingh.info/v1beta1
+      kind: GarageBucket
+    - apiVersion: garage.rajsingh.info/v1beta1
+      kind: GarageKey
+  installHint: "Install the Garage operator and a Garage cluster named garage in the namespace garage: https://appbahn.cloud/docs/reference/buckets/"
+  deletionPolicies: [Retain]
+  parameters:
+    type: object
+    properties:
+      quota:
+        description: The most the bucket may hold, such as 10Gi; writes past it fail.
+        type: string
+        pattern: "^[1-9][0-9]*(Mi|Gi|Ti)$"
+        default: 10Gi
+      bucketId:
+        description: >-
+          The Garage ID of a bucket to take over, such as the one an earlier
+          instance of this namespace and name kept: the condition BucketFailed
+          names it while a bucket of the instance's name is already there.
+        type: string
+        pattern: "^[0-9a-f]{64}$"
+  manifests:
+    - id: bucket
+      template:
+        apiVersion: garage.rajsingh.info/v1beta1
+        kind: GarageBucket
+        metadata:
+          name: ${resource.metadata.name}
+        spec:
+          clusterRef:
+            name: garage
+            namespace: garage
+          globalAlias: >-
+            ${(size(resource.metadata.__namespace__ + '-' + resource.metadata.name) > 54
+                ? (resource.metadata.__namespace__ + '-' + resource.metadata.name).substring(0, 54)
+                : resource.metadata.__namespace__ + '-' + resource.metadata.name)
+              + '-' + digest(resource.metadata.__namespace__ + '/' + resource.metadata.name).substring(0, 8)}
+          bucketId: "${has(params.bucketId) ? params.bucketId : ''}"
+          quotas:
+            maxSize: ${params.quota}
+          deletionPolicy: Retain
+    - id: key
+      template:
+        apiVersion: garage.rajsingh.info/v1beta1
+        kind: GarageKey
+        metadata:
+          name: ${resource.metadata.name}
+        spec:
+          clusterRef:
+            name: garage
+            namespace: garage
+          bucketPermissions:
+            - bucketRef:
+                name: ${bucket.metadata.name}
+              read: true
+              write: true
+          secretTemplate:
+            name: ${resource.metadata.name}-garage-key
+            accessKeyIdKey: accessKeyId
+            secretAccessKeyKey: secretAccessKey
+  readyWhen: >-
+    ${has(bucket.status.conditions)
+      && bucket.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
+      && has(key.status.conditions)
+      && key.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')}
+  conditions:
+    # Why the Garage operator does not make or take over the bucket, such as
+    # a bucket of its name that an earlier instance kept.
+    BucketFailed: >-
+      ${bucket.?status.?conditions.orValue([])
+          .filter(c, c.type == 'Ready' && c.status == 'False' && c.?reason.orValue('') == 'ReconcileFailed')
+          .map(c, 'Garage: ' + c.?message.orValue(''))
+          .join(', ')}
+  provides:
+    - s3/v1
+  outputs:
+    endpoint: http://garage.garage.svc:3900
+    region: garage
+    bucket: ${bucket.spec.globalAlias}
+    authMode: keys
+    accessKeyId: ${secret(resource.metadata.name + '-garage-key').accessKeyId}
+    secretAccessKey: ${secret(resource.metadata.name + '-garage-key').secretAccessKey}

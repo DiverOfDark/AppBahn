@@ -1,0 +1,9 @@
+# A volume with every parameter at its default: 1Gi, standard, ReadWriteOnce.
+# With the chart's default tiers, its claim names no StorageClass, so it
+# gets the cluster's default.
+apiVersion: templates.appbahn.cloud/v1
+kind: Volume
+metadata:
+  name: uploads
+  namespace: volume-default
+spec: {}

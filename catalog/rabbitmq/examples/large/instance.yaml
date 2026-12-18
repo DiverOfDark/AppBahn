@@ -1,0 +1,10 @@
+# A large RabbitMQ of three nodes, on volumes of a StorageClass of its own.
+apiVersion: templates.appbahn.cloud/v1
+kind: RabbitMQ
+metadata:
+  name: orders-bus
+  namespace: rabbitmq-large
+spec:
+  size: large
+  storage: 100Gi
+  storageClass: fast-ssd

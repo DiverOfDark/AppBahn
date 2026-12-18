@@ -2,9 +2,10 @@
   The catalog: the cluster's templates, with the kind each generates, its
   version, whether the controller accepted it and whether the operators it
   needs are installed. A template whose operator is missing is greyed out
-  with the missing CRD and its install hint. Below, the kinds whose template
-  was deleted, with their instance counts. Live: changes arrive over the
-  websocket without a reload.
+  with the missing CRD and its install hint. Templates that provide the same
+  contract, its flavours, are grouped under the contract. Below, the kinds
+  whose template was deleted, with their instance counts. Live: changes
+  arrive over the websocket without a reload.
 -->
 <script lang="ts">
   import { EmptyState, Status, type StatusKind } from "@appbahn/design";
@@ -36,7 +37,80 @@
   }
 
   const orphans = $derived(catalog?.orphans ?? []);
+
+  type Entry = Catalog["templates"][number];
+
+  /**
+   * The templates in groups: first those that are no contract's flavours,
+   * then, by contract, the templates of each contract that several provide.
+   */
+  const groups = $derived.by(() => {
+    const templates = catalog?.templates ?? [];
+    const shared = (contract: string) =>
+      templates.filter((t) => t.provides?.includes(contract)).length > 1;
+    const contractOf = (t: Entry) => (t.provides ?? []).find(shared) ?? "";
+    return templates
+      .map(contractOf)
+      .filter((c, i, all) => all.indexOf(c) === i)
+      .sort((a, b) => a.localeCompare(b))
+      .map((contract) => ({
+        contract,
+        entries: templates.filter((t) => contractOf(t) === contract),
+      }));
+  });
 </script>
+
+{#snippet row(t: Entry)}
+  <tr
+    data-template={t.name}
+    data-requirements={t.requirements}
+    class:unavailable={t.requirements === "missing"}
+  >
+    <td class="mono name">{t.name}</td>
+    <td class="identity">
+      <span class="kind">{t.kind}</span>
+      <span class="group text-secondary">{t.group}</span>
+    </td>
+    <td class="mono version">{t.templateVersion}</td>
+    <td class="state">
+      <Status status={signal[t.status]} />
+      {#if t.message}
+        <span class="message text-secondary">{t.message}</span>
+      {/if}
+    </td>
+    <td class="operator">
+      {#if t.requirements === "missing"}
+        <span class="word">Missing</span>
+        <span class="message text-secondary">
+          {t.requirementsMessage}
+        </span>
+        {#if t.installHint}
+          {#if isLink(t.installHint)}
+            <a
+              class="hint"
+              href={t.installHint.trim()}
+              target="_blank"
+              rel="noopener"
+            >
+              How to install
+            </a>
+          {:else}
+            <pre class="hint"><code>{t.installHint}</code></pre>
+          {/if}
+        {/if}
+      {:else if t.requirements === "met"}
+        <span class="word">
+          {t.requiredCRDs?.length ? "Installed" : "None needed"}
+        </span>
+      {:else}
+        <span class="word text-secondary">Checking</span>
+      {/if}
+    </td>
+    <td class="actions">
+      <a href={manifest(t.name)} target="_blank" rel="noopener">YAML</a>
+    </td>
+  </tr>
+{/snippet}
 
 <header class="head">
   <h1>Catalog</h1>
@@ -74,59 +148,23 @@
         <th scope="col"><span class="hidden">Manifest</span></th>
       </tr>
     </thead>
-    <tbody>
-      {#each catalog.templates as t (t.name)}
-        <tr
-          data-template={t.name}
-          data-requirements={t.requirements}
-          class:unavailable={t.requirements === "missing"}
-        >
-          <td class="mono name">{t.name}</td>
-          <td class="identity">
-            <span class="kind">{t.kind}</span>
-            <span class="group text-secondary">{t.group}</span>
-          </td>
-          <td class="mono version">{t.templateVersion}</td>
-          <td class="state">
-            <Status status={signal[t.status]} />
-            {#if t.message}
-              <span class="message text-secondary">{t.message}</span>
-            {/if}
-          </td>
-          <td class="operator">
-            {#if t.requirements === "missing"}
-              <span class="word">Missing</span>
-              <span class="message text-secondary">
-                {t.requirementsMessage}
+    {#each groups as g (g.contract)}
+      <tbody data-contract={g.contract || undefined}>
+        {#if g.contract}
+          <tr class="flavours">
+            <th scope="rowgroup" colspan="6">
+              Flavours of <code>{g.contract}</code>
+              <span class="text-secondary">
+                {g.entries.length} templates provide it
               </span>
-              {#if t.installHint}
-                {#if isLink(t.installHint)}
-                  <a
-                    class="hint"
-                    href={t.installHint.trim()}
-                    target="_blank"
-                    rel="noopener"
-                  >
-                    How to install
-                  </a>
-                {:else}
-                  <pre class="hint"><code>{t.installHint}</code></pre>
-                {/if}
-              {/if}
-            {:else if t.requirements === "met"}
-              <span class="word">
-                {t.requiredCRDs?.length ? "Installed" : "None needed"}
-              </span>
-            {:else}
-              <span class="word text-secondary">Checking</span>
-            {/if}
-          </td>
-          <td class="actions">
-            <a href={manifest(t.name)} target="_blank" rel="noopener">YAML</a>
-          </td>
-        </tr>
-      {/each}
-    </tbody>
+            </th>
+          </tr>
+        {/if}
+        {#each g.entries as t (t.name)}
+          {@render row(t)}
+        {/each}
+      </tbody>
+    {/each}
   </table>
 {/if}
 
@@ -173,8 +211,20 @@
     margin-bottom: var(--space-3);
   }
 
-  tbody tr:hover {
+  tbody tr[data-template]:hover {
     background: var(--bg-surface);
+  }
+
+  .flavours th {
+    padding-top: var(--space-3);
+    font-weight: 500;
+    text-align: left;
+  }
+
+  .flavours .text-secondary {
+    margin-left: var(--space-1);
+    font-size: var(--text-sm);
+    font-weight: 400;
   }
 
   .kind {
@@ -270,7 +320,8 @@
     .name,
     .state,
     .operator,
-    .actions {
+    .actions,
+    .flavours th {
       grid-column: 1 / -1;
     }
 

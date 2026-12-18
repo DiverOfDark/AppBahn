@@ -1,0 +1,21 @@
+# A WebApp that mounts two volumes: uploads, ReadWriteOnce, at
+# /var/app/uploads, and media, ReadWriteMany, read-only at /var/app/media.
+# One node at a time mounts uploads, so the app runs one pod, rolled out
+# with Recreate, although it asks for three, and its condition SingleWriter
+# says why. The app is podinfo, which serves on port 9898.
+apiVersion: templates.appbahn.cloud/v1
+kind: WebApp
+metadata:
+  name: shop
+  namespace: webapp-volumes
+spec:
+  source:
+    image: ghcr.io/stefanprodan/podinfo:6.9.2@sha256:cab90e04829cdae73199a8402882a4e3ccaf251b8a0d50bdefede0ab3f6371e7
+  port: 9898
+  replicas: 3
+  mounts:
+    - volume: uploads
+      path: /var/app/uploads
+    - volume: media
+      path: /var/app/media
+      readOnly: true

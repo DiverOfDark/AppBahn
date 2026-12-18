@@ -109,14 +109,7 @@ impl Env {
     /// evaluation with [`EvalError::Lookup`], naming it. Fails when `name`
     /// is not an identifier, or is a variable's or a function's name.
     pub fn with_lookup(mut self, name: &str) -> Result<Env, EnvError> {
-        if !is_identifier(name) || name.contains('.') {
-            return Err(EnvError::new(format!(
-                "the function name {name:?} is not an identifier"
-            )));
-        }
-        if self.variables.contains_key(name) || self.core.functions().contains_key(name) {
-            return Err(EnvError::new(format!("the name {name} is taken")));
-        }
+        self.check_function_name(name)?;
         let function = name.to_owned();
         let overload = OverloadDecl::function(
             format!("{name}_string"),
@@ -147,6 +140,120 @@ impl Env {
         self.core
             .add_function(FunctionDecl::new(name).with_overload(overload));
         Ok(self)
+    }
+
+    /// This environment with a function `name(int)`, which gives that many
+    /// random characters as a string. They come from the source of
+    /// randomness an evaluation is given ([`Program::eval_with_random`]);
+    /// an evaluation without one fails, as does a length outside 1 to
+    /// [`MAX_RANDOM_LENGTH`]. Fails when `name` is not an identifier, or is
+    /// a variable's or a function's name.
+    pub fn with_random(mut self, name: &str) -> Result<Env, EnvError> {
+        self.check_function_name(name)?;
+        let function = name.to_owned();
+        let overload =
+            OverloadDecl::function(format!("{name}_int"), vec![CelType::Int], CelType::String)
+                .with_impl(move |args| {
+                    let Some(V::Int(n)) = args.first() else {
+                        return V::error(cel_core::EvalError::no_matching_overload(&function));
+                    };
+                    let Some(n) = usize::try_from(*n)
+                        .ok()
+                        .filter(|n| (1..=MAX_RANDOM_LENGTH).contains(n))
+                    else {
+                        return V::error(cel_core::EvalError::invalid_argument(format!(
+                            "{function}({n}): the length must be from 1 to {MAX_RANDOM_LENGTH}"
+                        )));
+                    };
+                    match RANDOM.with(|r| r.borrow().clone()) {
+                        Some(random) => V::String(random(n).into()),
+                        None => V::error(cel_core::EvalError::invalid_argument(format!(
+                            "{function}() has no source of randomness in this evaluation"
+                        ))),
+                    }
+                });
+        self.core
+            .add_function(FunctionDecl::new(name).with_overload(overload));
+        Ok(self)
+    }
+
+    /// This environment with a function `name` of these parameters and
+    /// result, which `function` implements. Fails when `name` is not an
+    /// identifier, or is a variable's or a function's name.
+    pub fn with_function(
+        mut self,
+        name: &str,
+        params: Vec<Type>,
+        result: Type,
+        function: Function,
+    ) -> Result<Env, EnvError> {
+        self.check_function_name(name)?;
+        let named = name.to_owned();
+        let overload = self
+            .overload(name, &params, &result)
+            .with_impl(move |args| {
+                call(&named, args, |values| {
+                    function(values).map_err(|message| EvalError::Function {
+                        function: named.clone(),
+                        message,
+                    })
+                })
+            });
+        self.core
+            .add_function(FunctionDecl::new(name).with_overload(overload));
+        Ok(self)
+    }
+
+    /// This environment with a function `name` of these parameters and
+    /// result, whose implementation comes with each evaluation's bindings
+    /// ([`Bindings::insert_function`]); an evaluation without one fails.
+    /// Fails when `name` is not an identifier, or is a variable's or a
+    /// function's name.
+    pub fn with_bound_function(
+        mut self,
+        name: &str,
+        params: Vec<Type>,
+        result: Type,
+    ) -> Result<Env, EnvError> {
+        self.check_function_name(name)?;
+        let named = name.to_owned();
+        let overload = self
+            .overload(name, &params, &result)
+            .with_impl(move |args| {
+                let bound = FUNCTIONS.with(|f| f.borrow().get(&named).cloned());
+                call(&named, args, |values| match &bound {
+                    Some(function) => function(values).map_err(|message| EvalError::Function {
+                        function: named.clone(),
+                        message,
+                    }),
+                    None => Err(EvalError::Failed(format!(
+                        "{named}() has no implementation in this evaluation"
+                    ))),
+                })
+            });
+        self.core
+            .add_function(FunctionDecl::new(name).with_overload(overload));
+        Ok(self)
+    }
+
+    fn overload(&self, name: &str, params: &[Type], result: &Type) -> OverloadDecl {
+        OverloadDecl::function(
+            format!("{name}_{}", params.len()),
+            params.iter().map(Type::to_core).collect(),
+            result.to_core(),
+        )
+    }
+
+    fn check_function_name(&self, name: &str) -> Result<(), EnvError> {
+        if !is_identifier(name) || name.contains('.') {
+            return Err(EnvError::new(format!(
+                "the function name {name:?} is not an identifier"
+            )));
+        }
+        if self.variables.contains_key(name) || self.core.functions().contains_key(name) {
+            return Err(EnvError::new(format!("the name {name} is taken")));
+        }
+        Ok(())
     }
 
     /// Parses and type-checks an expression. The error names each fault
@@ -240,6 +347,25 @@ impl Program {
     /// Evaluates the expression within `budget` steps; see
     /// [`DEFAULT_WORK_BUDGET`].
     pub fn eval_with_budget(&self, bindings: &Bindings, budget: u64) -> Result<Value, EvalError> {
+        self.run(bindings, budget, None)
+    }
+
+    /// Evaluates the expression as [`Program::eval`] does, with `random`
+    /// as the source of the random functions of [`Env::with_random`].
+    pub fn eval_with_random(
+        &self,
+        bindings: &Bindings,
+        random: &Random,
+    ) -> Result<Value, EvalError> {
+        self.run(bindings, DEFAULT_WORK_BUDGET, Some(random.clone()))
+    }
+
+    fn run(
+        &self,
+        bindings: &Bindings,
+        budget: u64,
+        random: Option<Random>,
+    ) -> Result<Value, EvalError> {
         let mut activation = MapActivation::new();
         for (name, v) in &bindings.values {
             activation.insert(name.clone(), bridge::to_core(v)?);
@@ -250,10 +376,19 @@ impl Program {
         }
         let steps = Budget::new(budget);
         let outer = LOOKUPS.with(|l| l.replace(Some(lookups)));
+        let outer_random = RANDOM.with(|r| r.replace(random));
+        let outer_functions = FUNCTIONS.with(|f| f.replace(bindings.functions.0.clone()));
+        let outer_failed = FAILED.with(|f| f.replace(None));
         let result = self.program.eval_with_budget(&activation, &steps);
+        let failed = FAILED.with(|f| f.replace(outer_failed));
+        FUNCTIONS.with(|f| f.replace(outer_functions));
+        RANDOM.with(|r| r.replace(outer_random));
         let lookups = LOOKUPS.with(|l| l.replace(outer));
         if let Some((function, key)) = lookups.and_then(|l| l.missing) {
             return Err(EvalError::Lookup { function, key });
+        }
+        if let (Some(failed), cel_core::Value::Error(_)) = (failed, &result) {
+            return Err(failed);
         }
         let mut left = steps.remaining();
         match bridge::from_core(&result, &mut left) {
@@ -272,13 +407,61 @@ struct Lookups {
     missing: Option<(String, String)>,
 }
 
+/// The longest string a random function of [`Env::with_random`] gives.
+pub const MAX_RANDOM_LENGTH: usize = 256;
+
+/// A source of randomness for [`Program::eval_with_random`]: called with a
+/// length, it gives a string of that many random characters.
+pub type Random = Arc<dyn Fn(usize) -> String + Send + Sync>;
+
 thread_local! {
     /// The lookups of the evaluation running on this thread.
     static LOOKUPS: RefCell<Option<Lookups>> = const { RefCell::new(None) };
+    /// The source of randomness of the evaluation running on this thread.
+    static RANDOM: RefCell<Option<Random>> = const { RefCell::new(None) };
+    /// The bound functions of the evaluation running on this thread.
+    static FUNCTIONS: RefCell<BTreeMap<String, Function>> = const { RefCell::new(BTreeMap::new()) };
 }
 
-/// The values of an environment's variables for one evaluation, and of its
-/// lookup functions.
+/// A function's implementation: it takes the arguments, converted, and gives
+/// the result, or a message saying why it failed.
+pub type Function = Arc<dyn Fn(&[Value]) -> Result<Value, String> + Send + Sync>;
+
+/// Calls `f` with the engine's arguments converted, and converts its result
+/// back; a failure is the expression's.
+fn call(name: &str, args: &[V], f: impl FnOnce(&[Value]) -> Result<Value, EvalError>) -> V {
+    let mut steps = DEFAULT_WORK_BUDGET;
+    let values: Result<Vec<Value>, EvalError> = args
+        .iter()
+        .map(|a| {
+            bridge::from_core(a, &mut steps).unwrap_or_else(|| {
+                Err(EvalError::Failed(format!(
+                    "{name}(): an argument is too large"
+                )))
+            })
+        })
+        .collect();
+    let result = values.and_then(|v| f(&v)).and_then(|v| bridge::to_core(&v));
+    match result {
+        Ok(v) => v,
+        Err(e) => {
+            FAILED.with(|f| {
+                f.borrow_mut().get_or_insert(e.clone());
+            });
+            V::error(cel_core::EvalError::invalid_argument(e.to_string()))
+        }
+    }
+}
+
+thread_local! {
+    /// The first failure of a function of [`Env::with_function`] or
+    /// [`Env::with_bound_function`] in the evaluation running on this
+    /// thread, so the evaluation fails with it as it was.
+    static FAILED: RefCell<Option<EvalError>> = const { RefCell::new(None) };
+}
+
+/// The values of an environment's variables for one evaluation, of its
+/// lookup functions, and the implementations of its bound functions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Bindings {
     values: BTreeMap<String, Value>,
@@ -286,6 +469,29 @@ pub struct Bindings {
     lookups: BTreeMap<(String, String), Value>,
     /// The variables whose values are secret.
     secret: BTreeSet<String>,
+    functions: Functions,
+}
+
+/// The implementations of bound functions, by name; two are equal when they
+/// are the same implementations.
+#[derive(Clone, Default)]
+struct Functions(BTreeMap<String, Function>);
+
+impl fmt::Debug for Functions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.0.keys()).finish()
+    }
+}
+
+impl PartialEq for Functions {
+    fn eq(&self, other: &Functions) -> bool {
+        self.0.len() == other.0.len()
+            && self
+                .0
+                .iter()
+                .zip(&other.0)
+                .all(|((a, f), (b, g))| a == b && Arc::ptr_eq(f, g))
+    }
 }
 
 impl Bindings {
@@ -327,6 +533,12 @@ impl Bindings {
     pub fn is_secret(&self, name: &str) -> bool {
         self.secret.contains(name)
     }
+
+    /// Gives the implementation of the bound function `name`; see
+    /// [`Env::with_bound_function`].
+    pub fn insert_function(&mut self, name: impl Into<String>, function: Function) {
+        self.functions.0.insert(name.into(), function);
+    }
 }
 
 impl<N: Into<String>> FromIterator<(N, Value)> for Bindings {
@@ -335,6 +547,7 @@ impl<N: Into<String>> FromIterator<(N, Value)> for Bindings {
             values: iter.into_iter().map(|(n, v)| (n.into(), v)).collect(),
             lookups: BTreeMap::new(),
             secret: BTreeSet::new(),
+            functions: Functions::default(),
         }
     }
 }
@@ -532,6 +745,100 @@ mod tests {
         let taken = Env::new([("secret", Type::Int)]).and_then(|e| e.with_lookup("secret"));
         assert!(taken.is_err());
         assert!(env.with_lookup("size").is_err(), "a standard function");
+    }
+
+    #[test]
+    fn a_random_function_reads_the_evaluation_s_source() {
+        let env = Env::new([("n", Type::Int)])
+            .and_then(|e| e.with_random("randomString"))
+            .unwrap();
+        let program = env.compile("randomString(n) + '!'").unwrap();
+        assert_eq!(program.result_type(), &Type::String);
+        let random: Random = Arc::new(|n| "x".repeat(n));
+        let bindings = |n: i64| Bindings::new().with("n", Value::Int(n));
+        assert_eq!(
+            program.eval_with_random(&bindings(3), &random),
+            Ok(Value::String("xxx!".into()))
+        );
+        for n in [0, -1, 257] {
+            let error = program.eval_with_random(&bindings(n), &random).unwrap_err();
+            assert!(error.to_string().contains("from 1 to 256"), "{n}: {error}");
+        }
+        assert!(program.eval_with_random(&bindings(256), &random).is_ok());
+        let none = program.eval(&bindings(3)).unwrap_err();
+        assert!(
+            none.to_string().contains("no source of randomness"),
+            "{none}"
+        );
+        assert!(env.with_random("size").is_err(), "a standard function");
+    }
+
+    #[test]
+    fn a_function_of_the_caller_runs_with_its_arguments_and_fails_with_its_own_message() {
+        let shout: Function = Arc::new(|args| match args {
+            [Value::String(s)] if s.is_empty() => Err("nothing to shout".to_owned()),
+            [Value::String(s)] => Ok(Value::String(s.to_uppercase())),
+            _ => Err("one string".to_owned()),
+        });
+        let env = Env::new([("s", Type::String)])
+            .and_then(|e| e.with_function("shout", vec![Type::String], Type::String, shout))
+            .and_then(|e| e.with_bound_function("greet", vec![Type::String], Type::String))
+            .unwrap();
+        let program = env.compile("shout(s) + '!'").unwrap();
+        assert_eq!(program.result_type(), &Type::String);
+        let s = |v: &str| Bindings::new().with("s", Value::String(v.into()));
+        assert_eq!(program.eval(&s("hi")), Ok(Value::String("HI!".into())));
+        assert_eq!(
+            program.eval(&s("")),
+            Err(EvalError::Function {
+                function: "shout".into(),
+                message: "nothing to shout".into(),
+            })
+        );
+
+        let greet = env.compile("greet(s)").unwrap();
+        let unbound = greet.eval(&s("x")).unwrap_err();
+        assert!(
+            unbound.to_string().contains("no implementation"),
+            "{unbound}"
+        );
+        let mut bound = s("ada");
+        bound.insert_function(
+            "greet",
+            Arc::new(|args| match args {
+                [Value::String(n)] => Ok(Value::String(format!("hello {n}"))),
+                _ => Err("one string".to_owned()),
+            }),
+        );
+        assert_eq!(greet.eval(&bound), Ok(Value::String("hello ada".into())));
+        assert!(
+            env.with_function("size", vec![], Type::Int, Arc::new(|_| Ok(Value::Int(0))))
+                .is_err(),
+            "a standard function"
+        );
+    }
+
+    #[test]
+    fn an_evaluation_inside_another_keeps_the_outer_source() {
+        let env = Env::new(Vec::<(String, Type)>::new())
+            .and_then(|e| e.with_random("draw"))
+            .unwrap();
+        let inner = Arc::new(env.compile("draw(2)").unwrap());
+        let outer = env.compile("draw(1) + draw(1)").unwrap();
+        let nested = inner.clone();
+        let random: Random = Arc::new(move |n| {
+            let inner_random: Random = Arc::new(|n| "i".repeat(n));
+            let drawn = nested
+                .eval_with_random(&Bindings::new(), &inner_random)
+                .unwrap();
+            assert_eq!(drawn, Value::String("ii".into()));
+            "o".repeat(n)
+        });
+        assert_eq!(
+            outer.eval_with_random(&Bindings::new(), &random),
+            Ok(Value::String("oo".into()))
+        );
+        assert!(inner.eval(&Bindings::new()).is_err(), "no source after");
     }
 
     #[test]

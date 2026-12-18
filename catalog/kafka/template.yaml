@@ -1,0 +1,135 @@
+# An Apache Kafka cluster on Strimzi, in KRaft mode: one `Kafka` and one
+# `KafkaNodePool` of nodes that are both controllers and brokers per
+# instance, and the address of its TLS listener and the CA certificate of
+# its brokers in a binding Secret that follows the contract kafka/v1.
+# `kafka-topic` instances fill their slot `cluster` with it.
+#
+# The listener encrypts and the brokers prove who they are; clients do not
+# authenticate yet. Strimzi picks the image of each Kafka version from its
+# own configuration, so the versions offered are those of the Strimzi release
+# the catalog is tested with, each at its latest patch release.
+apiVersion: appbahn.cloud/v1alpha1
+kind: ResourceTemplate
+metadata:
+  name: kafka
+spec:
+  crd:
+    group: templates.appbahn.cloud
+    kind: Kafka
+    plural: kafkas
+    version: v1
+  templateVersion: 1.1.0
+  requiredCRDs:
+    - apiVersion: kafka.strimzi.io/v1
+      kind: Kafka
+    - apiVersion: kafka.strimzi.io/v1
+      kind: KafkaNodePool
+  installHint: "Install Strimzi: https://strimzi.io/docs/operators/latest/deploying"
+  # Strimzi runs each node pool's pods from a StrimziPodSet the Kafka owns:
+  # the UI reads them to show the pods.
+  observes: [core.strimzi.io/StrimziPodSet]
+  parameters:
+    type: object
+    properties:
+      size:
+        description: "How many nodes and how much CPU and memory each gets: small is 1 node, medium and large 3, which keep every partition writable when a node is down."
+        type: string
+        enum: [small, medium, large]
+        default: small
+      storage:
+        description: "The size of each node's volume, such as 10Gi. It may only grow: raising it grows the volumes where their StorageClass allows volume expansion."
+        type: string
+        pattern: "^[1-9][0-9]*(Mi|Gi|Ti)$"
+        default: 10Gi
+        x-kubernetes-validations:
+          - rule: "quantity(self).compareTo(quantity(oldSelf)) >= 0"
+            message: "storage may only grow: a volume cannot shrink"
+      storageClass:
+        description: "The StorageClass of the volumes; empty for the cluster's default. Fixed once the cluster exists: moving to another class is a migration."
+        type: string
+        default: ""
+        x-kubernetes-validations:
+          - rule: "self == oldSelf"
+            message: "storageClass is fixed once the cluster exists: moving to another class is a migration"
+      version:
+        description: The Apache Kafka minor version; the nodes run its latest patch release.
+        type: string
+        enum: ["4.2", "4.3"]
+        default: "4.3"
+  manifests:
+    - id: cluster
+      template:
+        apiVersion: kafka.strimzi.io/v1
+        kind: Kafka
+        metadata:
+          name: ${resource.metadata.name}
+        spec:
+          kafka:
+            version: "${{'4.2': '4.2.2', '4.3': '4.3.2'}[params.version]}"
+            listeners:
+              - name: tls
+                port: 9093
+                type: internal
+                tls: true
+            # One node keeps one copy of each partition; three keep three,
+            # and a write needs two of them.
+            config:
+              default.replication.factor: "${params.size == 'small' ? 1 : 3}"
+              min.insync.replicas: "${params.size == 'small' ? 1 : 2}"
+              offsets.topic.replication.factor: "${params.size == 'small' ? 1 : 3}"
+              transaction.state.log.replication.factor: "${params.size == 'small' ? 1 : 3}"
+              transaction.state.log.min.isr: "${params.size == 'small' ? 1 : 2}"
+          # The topic operator runs without finalizers: with them, a topic
+          # whose cluster goes first, as when its namespace is deleted,
+          # would never go.
+          entityOperator:
+            topicOperator: {}
+            template:
+              topicOperatorContainer:
+                env:
+                  - name: STRIMZI_USE_FINALIZERS
+                    value: "false"
+    - id: nodes
+      template:
+        apiVersion: kafka.strimzi.io/v1
+        kind: KafkaNodePool
+        metadata:
+          name: ${resource.metadata.name}-nodes
+          labels:
+            strimzi.io/cluster: ${resource.metadata.name}
+        spec:
+          replicas: "${params.size == 'small' ? 1 : 3}"
+          roles: [controller, broker]
+          resources:
+            requests:
+              cpu: "${{'small': '250m', 'medium': '1', 'large': '2'}[params.size]}"
+              memory: "${{'small': '1Gi', 'medium': '4Gi', 'large': '8Gi'}[params.size]}"
+            limits:
+              memory: "${{'small': '1Gi', 'medium': '4Gi', 'large': '8Gi'}[params.size]}"
+          # One volume per node for the log and the cluster's metadata. One
+          # expression, so that `class` is left out when `storageClass` is
+          # empty: the cluster's default class applies. Strimzi owns the
+          # claims, and deletes them with the node pool or keeps them, as
+          # `deletionPolicy` says.
+          storage:
+            type: jbod
+            volumes:
+              - >-
+                ${{
+                  'id': 0,
+                  'type': 'persistent-claim',
+                  'size': params.storage,
+                  'kraftMetadata': 'shared',
+                  'deleteClaim': resource.spec.deletionPolicy == 'Delete',
+                  ?'class': params.storageClass != ''
+                    ? optional.of(params.storageClass)
+                    : optional.none()
+                }}
+  readyWhen: >-
+    ${has(cluster.status.conditions)
+      && cluster.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')}
+  provides:
+    - kafka/v1
+  outputs:
+    bootstrap: ${cluster.status.listeners.filter(l, l.name == 'tls')[0].bootstrapServers}
+    ca.crt: ${secret(cluster.metadata.name + '-cluster-ca-cert')['ca.crt']}

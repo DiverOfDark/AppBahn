@@ -4,7 +4,7 @@
 //! `APPBAHN_CEL_WASM` names a built module; without it, the test builds one
 //! with the cargo that runs it, in a target directory of its own.
 
-#[path = "../../tests/support/corpus.rs"]
+#[path = "../../tests/it/support/corpus.rs"]
 #[allow(dead_code)]
 mod corpus;
 

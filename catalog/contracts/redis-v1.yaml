@@ -1,0 +1,13 @@
+# A server that speaks the Redis protocol, such as Valkey, and the password
+# its clients authenticate with, as the default user.
+apiVersion: appbahn.cloud/v1alpha1
+kind: Contract
+metadata:
+  name: redis-v1
+spec:
+  description: A server that speaks the Redis protocol, and the password of its default user.
+  keys:
+    - name: host
+    - name: port
+    - name: password
+      secret: true

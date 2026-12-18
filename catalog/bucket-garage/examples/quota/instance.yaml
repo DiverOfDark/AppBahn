@@ -1,0 +1,8 @@
+# A bucket on Garage that may hold up to 100Gi.
+apiVersion: templates.appbahn.cloud/v1
+kind: BucketGarage
+metadata:
+  name: archive
+  namespace: bucket-garage-quota
+spec:
+  quota: 100Gi

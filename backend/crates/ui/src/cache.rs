@@ -1,26 +1,37 @@
 //! The shared cache: one set of informers, filled with the UI's own
 //! read-only credentials, over the namespaces, the templates, the metadata of
-//! the CRDs they generated and the instances of every generated kind, also
-//! of a kind whose template is gone. Every person's reads come from here,
+//! the CRDs they generated, the instances of every generated kind, also
+//! of a kind whose template is gone, the grants and claims that share them,
+//! the objects of the kinds the instance view shows in every namespace,
+//! whether a template rendered them or an operator created them, with the
+//! metadata of the kinds between them, such as ReplicaSets and the kinds
+//! templates observe, and cert-manager's Certificates, when cert-manager is
+//! installed. Every
+//! person's reads come from here,
 //! filtered by their access reviews, so the API server's load does not grow
 //! with the number of people signed in. Secrets are never watched.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Duration;
 
 use appbahn_api::{
-    ACCEPTED, GENERATED_FROM, MANAGED_BY, MANAGER, ResourceTemplate, TEMPLATE_LABEL,
+    ACCEPTED, GENERATED_FROM, MANAGED_BY, MANAGER, ResourceClaim, ResourceGrant, ResourceTemplate,
+    TEMPLATE_LABEL,
 };
 use futures::{Stream, StreamExt};
 use k8s_openapi::api::core::v1::Namespace;
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
 use kube::api::{ApiResource, DynamicObject, GroupVersionKind};
 use kube::core::PartialObjectMeta;
-use kube::runtime::reflector::{self, Store};
+use kube::runtime::reflector::{self, ObjectRef, Store};
 use kube::runtime::{WatchStreamExt, watcher};
 use kube::{Api, Client, ResourceExt};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
+
+use crate::workloads::{self, CERTIFICATE, KINDS, Node, WALKED};
 
 /// The cache, cheap to clone.
 #[derive(Clone)]
@@ -29,6 +40,26 @@ pub struct Cache {
     namespaces: Store<Namespace>,
     generated: Store<PartialObjectMeta<CustomResourceDefinition>>,
     kinds: Arc<Mutex<HashMap<String, Kind>>>,
+    grants: Store<ResourceGrant>,
+    claims: Store<ResourceClaim>,
+    /// The workloads in every namespace, by kind: the stores of [`KINDS`],
+    /// in order.
+    workloads: Arc<Vec<Store<DynamicObject>>>,
+    /// The metadata of the kinds the walk passes through: the stores of
+    /// [`WALKED`], in order.
+    walked: Arc<Vec<Store<PartialObjectMeta<DynamicObject>>>>,
+    /// The metadata of the kinds accepted templates observe, by group and
+    /// kind, which the walk passes through too.
+    observed: Arc<Mutex<HashMap<(String, String), ObservedKind>>>,
+    /// The namespaces that hold an instance: a change to a workload
+    /// elsewhere is not announced.
+    with_instances: Arc<RwLock<HashSet<String>>>,
+    certificates: Store<DynamicObject>,
+    /// Whether the cluster serves Certificates: cert-manager is installed.
+    certificates_served: Arc<AtomicBool>,
+    /// Wakes the lookups of observed kinds not served yet when a CRD comes
+    /// or goes.
+    crds_changed: Arc<Notify>,
     changes: watch::Sender<u64>,
 }
 
@@ -60,30 +91,108 @@ impl Drop for Kind {
     }
 }
 
+/// The informer of one kind templates observe, once the cluster serves it.
+struct ObservedKind {
+    store: Arc<OnceLock<Store<PartialObjectMeta<DynamicObject>>>>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for ObservedKind {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// How long the cache waits before it looks again for an observed kind the
+/// cluster does not serve, at first and at most, unless a CRD comes or goes
+/// meanwhile.
+const LOOK_AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(300));
+
 impl Cache {
     /// Starts the informers with `client`, the UI's own credentials.
     pub fn start(client: Client) -> Cache {
         let (store, writer) = reflector::store();
         let (namespaces, namespace_writer) = reflector::store();
         let (generated, generated_writer) = reflector::store();
+        let (grants, grant_writer) = reflector::store();
+        let (claims, claim_writer) = reflector::store();
+        let workload_writers: Vec<_> = KINDS
+            .iter()
+            .map(|shape| reflector::store::Writer::new(shape.resource()))
+            .collect();
+        let walked_writers: Vec<_> = WALKED
+            .iter()
+            .map(|&kind| reflector::store::Writer::new(workloads::walked_resource(kind)))
+            .collect();
+        let certificate_writer =
+            reflector::store::Writer::new(workloads::walked_resource(CERTIFICATE));
         let (changes, _) = watch::channel(0);
         let cache = Cache {
             templates: store,
             namespaces,
             generated,
             kinds: Arc::new(Mutex::new(HashMap::new())),
+            grants,
+            claims,
+            workloads: Arc::new(workload_writers.iter().map(|w| w.as_reader()).collect()),
+            walked: Arc::new(walked_writers.iter().map(|w| w.as_reader()).collect()),
+            observed: Arc::new(Mutex::new(HashMap::new())),
+            with_instances: Arc::new(RwLock::new(HashSet::new())),
+            certificates: certificate_writer.as_reader(),
+            certificates_served: Arc::new(AtomicBool::new(false)),
+            crds_changed: Arc::new(Notify::new()),
             changes,
         };
-        let namespace_events = reflector::reflector(
-            namespace_writer,
+        cache.follow_every(&client, grant_writer);
+        cache.follow_every(&client, claim_writer);
+        // The workloads of every namespace, as an operator creates some of
+        // them without a template's labels; slimmed to what the view reads.
+        for (shape, writer) in KINDS.iter().zip(workload_writers) {
+            let events = reflector::reflector(
+                writer,
+                watcher(
+                    Api::<DynamicObject>::all_with(client.clone(), &shape.resource()),
+                    watcher::Config::default(),
+                )
+                .default_backoff()
+                .modify(workloads::trim),
+            );
+            let this = cache.clone();
+            tokio::spawn(async move { this.follow_workloads(events).await });
+        }
+        // Of the kinds the walk only passes through, the metadata alone.
+        for (&kind, writer) in WALKED.iter().zip(walked_writers) {
+            let events = reflector::reflector(
+                writer,
+                watcher(
+                    Api::<PartialObjectMeta<DynamicObject>>::all_with(
+                        client.clone(),
+                        &workloads::walked_resource(kind),
+                    ),
+                    watcher::Config::default(),
+                )
+                .default_backoff()
+                .modify(|m| m.metadata.managed_fields = None),
+            );
+            let this = cache.clone();
+            tokio::spawn(async move { this.follow_workloads(events).await });
+        }
+        // A cluster without cert-manager has no Certificates: the watch
+        // keeps failing, quietly, until it is installed.
+        let certificate_events = reflector::reflector(
+            certificate_writer,
             watcher(
-                Api::<Namespace>::all(client.clone()),
+                Api::<DynamicObject>::all_with(
+                    client.clone(),
+                    &workloads::walked_resource(CERTIFICATE),
+                ),
                 watcher::Config::default(),
             )
             .default_backoff(),
         );
         let this = cache.clone();
-        tokio::spawn(async move { this.follow(namespace_events, |_| {}).await });
+        tokio::spawn(async move { this.follow_optional(certificate_events).await });
+        cache.follow_every(&client, namespace_writer);
         let generated_events = reflector::reflector(
             generated_writer,
             watcher(
@@ -99,6 +208,26 @@ impl Cache {
             this.follow(generated_events, |cache| cache.sync_kinds(&for_generated))
                 .await;
         });
+        // Any CRD that comes, goes or is established may serve a kind a
+        // template observes: the metadata alone tells that one changed.
+        let crd_events = watcher(
+            Api::<PartialObjectMeta<CustomResourceDefinition>>::all(client.clone()),
+            watcher::Config::default(),
+        )
+        .default_backoff();
+        let crds_changed = cache.crds_changed.clone();
+        tokio::spawn(async move {
+            let mut events = std::pin::pin!(crd_events);
+            while let Some(event) = events.next().await {
+                match event {
+                    Ok(watcher::Event::Apply(_) | watcher::Event::Delete(_)) => {
+                        crds_changed.notify_waiters();
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(error = %e, "watching CRDs failed; retrying"),
+                }
+            }
+        });
         let events = reflector::reflector(
             writer,
             watcher(
@@ -109,9 +238,32 @@ impl Cache {
         );
         let this = cache.clone();
         tokio::spawn(async move {
-            this.follow(events, |cache| cache.sync_kinds(&client)).await;
+            this.follow(events, |cache| {
+                cache.sync_kinds(&client);
+                cache.sync_observed(&client);
+            })
+            .await;
         });
         cache
+    }
+
+    /// Keeps the store of `writer` in step with every `K` of the cluster.
+    fn follow_every<K>(&self, client: &Client, writer: reflector::store::Writer<K>)
+    where
+        K: kube::Resource<DynamicType = ()>
+            + Clone
+            + serde::de::DeserializeOwned
+            + std::fmt::Debug
+            + Send
+            + Sync
+            + 'static,
+    {
+        let events = reflector::reflector(
+            writer,
+            watcher(Api::<K>::all(client.clone()), watcher::Config::default()).default_backoff(),
+        );
+        let this = self.clone();
+        tokio::spawn(async move { this.follow(events, |_| {}).await });
     }
 
     /// Drives an informer's events, calling `then` and announcing a change
@@ -130,6 +282,82 @@ impl Cache {
                     self.changes.send_modify(|n| *n += 1);
                 }
                 Err(e) => tracing::warn!(error = %e, "an informer's watch failed; retrying"),
+            }
+        }
+    }
+
+    /// Drives a workload informer's events, announcing a change after one
+    /// in a namespace that holds an instance, or a new list.
+    async fn follow_workloads<K: ResourceExt>(
+        &self,
+        events: impl Stream<Item = Result<watcher::Event<K>, watcher::Error>>,
+    ) {
+        let mut events = std::pin::pin!(events);
+        while let Some(event) = events.next().await {
+            let object = match &event {
+                Ok(watcher::Event::InitApply(_)) => continue,
+                Ok(watcher::Event::Apply(o) | watcher::Event::Delete(o)) => Some(o),
+                Ok(_) => None,
+                Err(e) => {
+                    tracing::warn!(error = %e, "an informer's watch failed; retrying");
+                    continue;
+                }
+            };
+            let relevant = object.is_none_or(|o| {
+                o.namespace().is_some_and(|n| {
+                    self.with_instances
+                        .read()
+                        .expect("the namespaces lock")
+                        .contains(&n)
+                })
+            });
+            if relevant {
+                self.changes.send_modify(|n| *n += 1);
+            }
+        }
+    }
+
+    /// Notes the namespaces that hold an instance.
+    fn note_namespaces(&self) {
+        let namespaces: HashSet<String> = {
+            let kinds = self.kinds.lock().expect("the kinds lock");
+            kinds
+                .values()
+                .flat_map(|k| k.store.state())
+                .filter_map(|i| i.namespace())
+                .collect()
+        };
+        *self.with_instances.write().expect("the namespaces lock") = namespaces;
+    }
+
+    /// Drives the events of the Certificates' informer, a kind that may
+    /// not be installed, announcing a change after each one and noting
+    /// whether the kind is served; its failures are logged once, then only
+    /// at debug level.
+    async fn follow_optional<K>(
+        &self,
+        events: impl Stream<Item = Result<watcher::Event<K>, watcher::Error>>,
+    ) {
+        let mut events = std::pin::pin!(events);
+        let mut told = false;
+        while let Some(event) = events.next().await {
+            match event {
+                Ok(watcher::Event::InitApply(_)) => {}
+                Ok(_) => {
+                    told = false;
+                    self.certificates_served.store(true, Ordering::Relaxed);
+                    self.changes.send_modify(|n| *n += 1);
+                }
+                Err(e) if told => {
+                    tracing::debug!(error = %e, "an optional informer's watch failed")
+                }
+                Err(e) => {
+                    told = true;
+                    if self.certificates_served.swap(false, Ordering::Relaxed) {
+                        self.changes.send_modify(|n| *n += 1);
+                    }
+                    tracing::info!(error = %e, "cannot watch an optional kind, such as cert-manager's Certificates; retrying");
+                }
             }
         }
     }
@@ -166,6 +394,11 @@ impl Cache {
             .get(crd_name)
             .map(|k| k.store.state())
             .unwrap_or_default()
+    }
+
+    /// Whether the cluster serves cert-manager's Certificates.
+    pub fn certificates_served(&self) -> bool {
+        self.certificates_served.load(Ordering::Relaxed)
     }
 
     /// The CRD names of the generated kinds the cache follows.
@@ -238,14 +471,7 @@ impl Cache {
             .state()
             .iter()
             .filter(|t| accepted(t))
-            .map(|t| {
-                let crd = &t.spec.crd;
-                let gvk = GroupVersionKind::gvk(&crd.group, &crd.version, &crd.kind);
-                (
-                    crd.crd_name(),
-                    ApiResource::from_gvk_with_plural(&gvk, &crd.plural),
-                )
-            })
+            .map(|t| (t.spec.crd.crd_name(), t.spec.crd.api_resource()))
             .collect();
         wanted.extend(
             self.orphaned()
@@ -266,7 +492,9 @@ impl Cache {
                 watcher(api, watcher::Config::default()).default_backoff(),
             );
             let this = self.clone();
-            let task = tokio::spawn(async move { this.follow(events, |_| {}).await });
+            let task = tokio::spawn(async move {
+                this.follow(events, Cache::note_namespaces).await;
+            });
             tracing::debug!(kind = %name, "following a generated kind");
             kinds.insert(
                 name,
@@ -277,6 +505,194 @@ impl Cache {
                 },
             );
         }
+    }
+}
+
+impl Cache {
+    /// Follows the metadata of the kinds accepted templates observe, each
+    /// once the cluster serves it, and stops following the others.
+    fn sync_observed(&self, client: &Client) {
+        let wanted: HashSet<(String, String)> = self
+            .templates
+            .state()
+            .iter()
+            .filter(|t| accepted(t))
+            .flat_map(|t| {
+                t.spec
+                    .observed_kinds()
+                    .map(|(group, kind)| (group.to_owned(), kind.to_owned()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let mut observed = self.observed.lock().expect("the observed kinds lock");
+        let before = observed.len();
+        observed.retain(|kind, _| wanted.contains(kind));
+        if observed.len() != before {
+            self.changes.send_modify(|n| *n += 1);
+        }
+        for (group, kind) in wanted {
+            if observed.contains_key(&(group.clone(), kind.clone())) {
+                continue;
+            }
+            let store = Arc::new(OnceLock::new());
+            let this = self.clone();
+            let client = client.clone();
+            let found = store.clone();
+            let (g, k) = (group.clone(), kind.clone());
+            let crds_changed = self.crds_changed.clone();
+            let task = tokio::spawn(async move {
+                let resource = served(&client, &g, &k, &crds_changed).await;
+                let writer = reflector::store::Writer::new(resource.clone());
+                let _ = found.set(writer.as_reader());
+                let events = reflector::reflector(
+                    writer,
+                    watcher(
+                        Api::<PartialObjectMeta<DynamicObject>>::all_with(client, &resource),
+                        watcher::Config::default(),
+                    )
+                    .default_backoff()
+                    .modify(|m| m.metadata.managed_fields = None),
+                );
+                this.follow_workloads(events).await;
+            });
+            tracing::debug!(%group, %kind, "following an observed kind");
+            observed.insert((group, kind), ObservedKind { store, task });
+        }
+    }
+}
+
+/// Where the cluster serves `kind` of `group`, once it does: until then it
+/// looks again, less and less often, and soon after a CRD comes or goes.
+async fn served(client: &Client, group: &str, kind: &str, crds_changed: &Notify) -> ApiResource {
+    let mut wait = LOOK_AGAIN.0;
+    loop {
+        let changed = crds_changed.notified();
+        let mut changed = std::pin::pin!(changed);
+        changed.as_mut().enable();
+        match kube::discovery::group(client, group).await {
+            Ok(found) => {
+                if let Some((resource, _)) = found.recommended_kind(kind) {
+                    return resource;
+                }
+                tracing::debug!(%group, %kind, "an observed kind is not served");
+            }
+            Err(error) => tracing::debug!(%group, %kind, %error, "an observed kind is not served"),
+        }
+        tokio::select! {
+            () = changed => wait = LOOK_AGAIN.0,
+            () = tokio::time::sleep(wait) => wait = (wait * 2).min(LOOK_AGAIN.1),
+        }
+    }
+}
+
+impl crate::instances::Related for Cache {
+    fn crds_of(&self, kind: &str) -> Vec<String> {
+        let followed = self.kinds();
+        let mut generating: Vec<(bool, String)> = self
+            .templates
+            .state()
+            .iter()
+            .filter(|t| t.spec.crd.kind == kind)
+            .map(|t| (t.spec.provides.is_empty(), t.spec.crd.crd_name()))
+            .filter(|(_, crd)| followed.contains(crd))
+            .collect();
+        generating.sort();
+        generating.into_iter().map(|(_, crd)| crd).collect()
+    }
+
+    fn grants(&self, namespace: &str) -> Vec<Arc<ResourceGrant>> {
+        let mut all: Vec<_> = self
+            .grants
+            .state()
+            .into_iter()
+            .filter(|g| g.namespace().as_deref() == Some(namespace))
+            .collect();
+        all.sort_by_key(|g| g.name_any());
+        all
+    }
+
+    fn claims(&self, namespace: &str) -> Vec<Arc<ResourceClaim>> {
+        let mut all: Vec<_> = self
+            .claims
+            .state()
+            .into_iter()
+            .filter(|c| c.namespace().as_deref() == Some(namespace))
+            .collect();
+        all.sort_by_key(|c| c.name_any());
+        all
+    }
+
+    fn namespace_labels(&self) -> BTreeMap<String, BTreeMap<String, String>> {
+        self.namespaces
+            .state()
+            .iter()
+            .map(|n| (n.name_any(), n.labels().clone()))
+            .collect()
+    }
+
+    fn nodes(&self, namespace: &str) -> Vec<Node> {
+        let mut nodes: Vec<Node> = KINDS
+            .iter()
+            .zip(self.workloads.iter())
+            .flat_map(|(shape, store)| {
+                store
+                    .state()
+                    .into_iter()
+                    .filter(|o| o.namespace().as_deref() == Some(namespace))
+                    .map(move |object| Node {
+                        shape: Some(shape),
+                        kind: shape.kind.to_owned(),
+                        object,
+                    })
+            })
+            .collect();
+        let observed: Vec<(String, Store<PartialObjectMeta<DynamicObject>>)> = {
+            let observed = self.observed.lock().expect("the observed kinds lock");
+            observed
+                .iter()
+                .filter_map(|((_, kind), o)| Some((kind.clone(), o.store.get()?.clone())))
+                .collect()
+        };
+        let metadata = WALKED
+            .iter()
+            .map(|&(_, _, kind, _)| kind.to_owned())
+            .zip(self.walked.iter().cloned())
+            .chain(observed);
+        for (kind, store) in metadata {
+            nodes.extend(
+                store
+                    .state()
+                    .into_iter()
+                    .filter(|m| m.namespace().as_deref() == Some(namespace))
+                    .map(|m| Node {
+                        shape: None,
+                        kind: kind.clone(),
+                        object: Arc::new(DynamicObject {
+                            types: None,
+                            metadata: m.metadata.clone(),
+                            data: serde_json::Value::Null,
+                        }),
+                    }),
+            );
+        }
+        nodes
+    }
+
+    fn instance(&self, crd_name: &str, namespace: &str, name: &str) -> Option<Arc<DynamicObject>> {
+        let kinds = self.kinds.lock().expect("the kinds lock");
+        let kind = kinds.get(crd_name)?;
+        kind.store
+            .get(&ObjectRef::new_with(name, kind.resource.clone()).within(namespace))
+    }
+
+    fn certificates(&self, namespace: &str) -> Option<Vec<Arc<DynamicObject>>> {
+        self.certificates_served().then(|| {
+            self.certificates
+                .state()
+                .into_iter()
+                .filter(|c| c.namespace().as_deref() == Some(namespace))
+                .collect()
+        })
     }
 }
 

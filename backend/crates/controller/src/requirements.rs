@@ -13,24 +13,42 @@ use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomRe
 use kube::runtime::wait::{Condition, conditions};
 use kube::runtime::{WatchStreamExt, watcher};
 use kube::{Api, Client, ResourceExt};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 /// A kind a CRD serves: its group, version and kind.
-type Served = (String, String, String);
+pub type Served = (String, String, String);
 
 /// The kinds the cluster's CRDs serve, followed live; cheap to clone.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Installed {
     served: Arc<RwLock<BTreeSet<Served>>>,
+    /// Counts the changes of the served kinds.
+    changes: Arc<watch::Sender<u64>>,
+}
+
+impl Default for Installed {
+    fn default() -> Self {
+        Installed {
+            served: Arc::default(),
+            changes: Arc::new(watch::channel(0).0),
+        }
+    }
 }
 
 impl Installed {
     /// Follows the CRDs until the process ends. Returns once they are listed,
-    /// or after 60 seconds, with a stream that yields each time the set of
-    /// served kinds changes.
-    pub async fn follow(client: &Client) -> (Installed, impl Stream<Item = ()> + Send + 'static) {
+    /// or after 60 seconds, with a stream that yields, each time the set of
+    /// served kinds changes, the kinds that came or went.
+    pub async fn follow(
+        client: &Client,
+    ) -> (
+        Installed,
+        impl Stream<Item = BTreeSet<Served>> + Send + 'static,
+    ) {
         let installed = Installed::default();
-        let (changes, mut listed) = watch::channel(0u64);
+        let changes = installed.changes.clone();
+        let mut listed = installed.changes();
+        let (changed_tx, changed_rx) = mpsc::unbounded_channel();
         let events = watcher(
             Api::<CustomResourceDefinition>::all(client.clone()),
             watcher::Config::default(),
@@ -65,14 +83,18 @@ impl Installed {
                     }
                 }
                 let served: BTreeSet<Served> = by_crd.values().flatten().cloned().collect();
-                let changed = {
+                let changed: BTreeSet<Served> = {
                     let mut current = this.served.write().expect("the CRDs lock");
-                    let changed = *current != served;
+                    let changed = current.symmetric_difference(&served).cloned().collect();
                     *current = served;
                     changed
                 };
-                if changed || *changes.borrow() == 0 {
+                if !changed.is_empty() || *changes.borrow() == 0 {
                     changes.send_modify(|n| *n += 1);
+                }
+                if !changed.is_empty() {
+                    // Nobody may be listening yet, or any more.
+                    let _ = changed_tx.send(changed);
                 }
             }
         });
@@ -82,8 +104,8 @@ impl Installed {
         {
             tracing::warn!("the CRDs are not listed after 60 seconds");
         }
-        let stream = futures::stream::unfold(listed, |mut rx| async move {
-            rx.changed().await.ok().map(|()| ((), rx))
+        let stream = futures::stream::unfold(changed_rx, |mut rx| async move {
+            rx.recv().await.map(|changed| (changed, rx))
         });
         (installed, stream)
     }
@@ -97,6 +119,20 @@ impl Installed {
             .map(|(g, v, k)| ((*g).to_owned(), (*v).to_owned(), (*k).to_owned()))
             .collect();
         installed
+    }
+
+    /// A receiver that sees each change of the served kinds from now on.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    /// Whether one of the kinds of `required` is among `kinds`.
+    pub fn concerns(required: &[RequiredCrd], kinds: &BTreeSet<Served>) -> bool {
+        required.iter().any(|r| {
+            r.group_version().is_some_and(|(group, version)| {
+                kinds.contains(&(group.to_owned(), version.to_owned(), r.kind.clone()))
+            })
+        })
     }
 
     /// The kinds of `required` no CRD serves, in their order.
@@ -202,6 +238,25 @@ mod tests {
         assert_eq!(condition(&[], &[]).2, "no CRD is required");
         let two = condition(&wanted, &[&wanted[0], &wanted[1]]).2;
         assert!(two.starts_with("the CRDs of Cluster (postgresql.cnpg.io/v1), KafkaTopic"));
+    }
+
+    #[test]
+    fn a_change_of_served_kinds_concerns_only_the_templates_that_require_one() {
+        let changed: BTreeSet<Served> = [(
+            "postgresql.cnpg.io".to_owned(),
+            "v1".to_owned(),
+            "Cluster".to_owned(),
+        )]
+        .into();
+        let cluster = required("postgresql.cnpg.io/v1", "Cluster");
+        let topic = required("kafka.strimzi.io/v1beta2", "KafkaTopic");
+        assert!(Installed::concerns(&[topic.clone(), cluster], &changed));
+        assert!(!Installed::concerns(&[topic], &changed));
+        assert!(!Installed::concerns(&[], &changed));
+        assert!(!Installed::concerns(
+            &[required("postgresql.cnpg.io/v1beta1", "Cluster")],
+            &changed
+        ));
     }
 
     #[test]

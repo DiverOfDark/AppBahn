@@ -1,0 +1,7 @@
+# A Cache with every parameter at its default.
+apiVersion: templates.appbahn.cloud/v1
+kind: Cache
+metadata:
+  name: sessions
+  namespace: cache-default
+spec: {}

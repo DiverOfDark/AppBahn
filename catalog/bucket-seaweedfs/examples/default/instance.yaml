@@ -1,0 +1,7 @@
+# A bucket on SeaweedFS with every parameter at its default.
+apiVersion: templates.appbahn.cloud/v1
+kind: BucketSeaweedFS
+metadata:
+  name: uploads
+  namespace: bucket-seaweedfs-default
+spec: {}

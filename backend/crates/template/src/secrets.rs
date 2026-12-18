@@ -1,9 +1,13 @@
 //! Secret values stay in Secrets.
 //!
 //! A value is secret when an expression reads it with `secret()`, from a
-//! Secret the template renders, or from a field a manifest lists under
-//! `inlineSecrets`. An output is secret when a contract the template provides
-//! marks its key, or when it reads a secret value.
+//! Secret the template renders, from a field a manifest lists under
+//! `inlineSecrets`, from a secret parameter or an object that holds one,
+//! or from `expand(…)`, which may write outputs into its values; testing
+//! whether a secret parameter is set, as `has(params.password)` does, reads
+//! nothing of it. An output is secret when a contract the template provides marks
+//! its key, or when it reads a secret value. `digest(…)` of any value is not
+//! secret.
 //!
 //! The check traces every expression. A secret value may land only in a
 //! Secret's `data` or `stringData`, or in a field of an operator's custom
@@ -16,9 +20,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use appbahn_api::{ContractRef, ContractSpec, Manifest, ResourceTemplateSpec};
+use appbahn_api::{ContractKey, ContractRef, ContractSpec, Manifest, ResourceTemplateSpec};
 
 use crate::check::{Rejection, expressions, is_call, reason};
+use crate::mapping::{EXPAND_FUNCTION, is_digest};
 use crate::path::{FieldPath, Step, at, show, strings};
 
 /// The function that reads a Secret's keys: `secret(name)`.
@@ -47,22 +52,171 @@ fn starts_with(path: &[Step], prefix: &FieldPath) -> bool {
 /// The reads of an expression: each name at its root with the fields and
 /// keys selected from it, so `db.spec['password'] + x` reads
 /// `("db", ["spec", "password"])` and `("x", [])`. A name that is called,
-/// such as `size(x)`, is not a read; quoted text is skipped.
+/// such as `size(x)`, is not a read; quoted text is skipped. A read stops
+/// at a key the expression computes, as in `db.spec[k]`, and at an escaped
+/// one.
 pub(crate) fn reads(expr: &str) -> Vec<(&str, Vec<String>)> {
+    walk(expr, false)
+        .into_iter()
+        .map(|r| (r.root, r.path.into_iter().flatten().collect()))
+        .collect()
+}
+
+/// A read of a name, as [`reads_past_keys`] finds it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Read<'a> {
+    /// The name at its root.
+    pub(crate) root: &'a str,
+    /// The fields and keys selected from it, each `None` where the
+    /// expression computes the key, as in `topics[params.topic]`.
+    pub(crate) path: Vec<Option<String>>,
+    /// Whether the expression only counts what it reads, tests that it is
+    /// set or goes over its keys: `size(x)`, `x.size()`, `has(x)`, or a
+    /// macro of one variable, such as `x.map(k, …)`, which over a map
+    /// takes its keys.
+    pub(crate) counted: bool,
+}
+
+/// The reads of an expression, as [`reads`] finds them, except that a read
+/// goes on past a key the expression computes, which it gives as `None`:
+/// `deps.topics[params.topic].outputs` reads `deps` at `topics`, any key
+/// and `outputs`, and `params` at `topic`.
+pub(crate) fn reads_past_keys(expr: &str) -> Vec<Read<'_>> {
+    walk(expr, true)
+}
+
+fn is_ident(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// The index just past the name that starts at `i`.
+fn ident(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && is_ident(bytes[i]) {
+        i += 1;
+    }
+    i
+}
+
+/// The index of the first byte from `i` that is not white space.
+fn skip_space(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+/// The quoted key selected with the `[` at `open`, such as `['a.b']` or
+/// the optional `[?'a.b']`, and the index just past its `]`; `None` for any
+/// other key, and for one with an escape, such as `\u0061`, which names a
+/// key other than the text.
+fn quoted_key(expr: &str, open: usize) -> Option<(&str, usize)> {
     let bytes = expr.as_bytes();
-    let ident = |i: usize| {
-        let mut j = i;
-        while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-            j += 1;
-        }
-        j
+    let mut start = skip_space(bytes, open + 1);
+    if bytes.get(start) == Some(&b'?') {
+        start = skip_space(bytes, start + 1);
+    }
+    let &q @ (b'\'' | b'"') = bytes.get(start)? else {
+        return None;
     };
-    let skip_space = |mut i: usize| {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
+    let len = expr[start + 1..].find(q as char)?;
+    let close = skip_space(bytes, start + 1 + len + 1);
+    if bytes.get(close) != Some(&b']') {
+        return None;
+    }
+    let key = &expr[start + 1..start + 1 + len];
+    (!key.contains('\\')).then_some((key, close + 1))
+}
+
+/// The index of the bracket that closes the one at `open`, past nested
+/// brackets and quoted text.
+fn closing(bytes: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = open;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' | b'"' => {
+                i = skip_quoted(bytes, i);
+                continue;
+            }
+            b'[' | b'(' | b'{' => depth += 1,
+            b']' | b')' | b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
         }
-        i
+        i += 1;
+    }
+    None
+}
+
+/// How many arguments the call whose `(` is at `open` passes.
+fn arguments(bytes: &[u8], open: usize) -> Option<usize> {
+    let close = closing(bytes, open).filter(|&c| bytes[c] == b')')?;
+    let (mut depth, mut commas, mut any) = (0usize, 0, false);
+    let mut i = open + 1;
+    while i < close {
+        let b = bytes[i];
+        any |= !b.is_ascii_whitespace();
+        match b {
+            b'\'' | b'"' => {
+                i = skip_quoted(bytes, i);
+                continue;
+            }
+            b'[' | b'(' | b'{' => depth += 1,
+            b']' | b')' | b'}' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => commas += 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    Some(if any { commas + 1 } else { 0 })
+}
+
+/// Whether the read from `start` to `end` is only counted, tested or gone
+/// over by its keys; see [`Read::counted`].
+fn counted(bytes: &[u8], start: usize, end: usize) -> bool {
+    // The one argument of size() or has().
+    let before = bytes[..start].trim_ascii_end();
+    if let Some(head) = before.strip_suffix(b"(") {
+        let head = head.trim_ascii_end();
+        let name_start = head.len() - head.iter().rev().take_while(|b| is_ident(**b)).count();
+        let method = head[..name_start].trim_ascii_end().ends_with(b".");
+        if matches!(&head[name_start..], b"size" | b"has")
+            && !method
+            && bytes.get(skip_space(bytes, end)) == Some(&b')')
+        {
+            return true;
+        }
+    }
+    // The receiver of size() or of a macro of one variable.
+    let dot = skip_space(bytes, end);
+    if bytes.get(dot) != Some(&b'.') {
+        return false;
+    }
+    let name = skip_space(bytes, dot + 1);
+    let name_end = ident(bytes, name);
+    let open = skip_space(bytes, name_end);
+    if bytes.get(open) != Some(&b'(') {
+        return false;
+    }
+    let Some(n) = arguments(bytes, open) else {
+        return false;
     };
+    match &bytes[name..name_end] {
+        b"size" => n == 0,
+        b"all" | b"exists" | b"exists_one" | b"existsOne" | b"filter" => n == 2,
+        b"map" => n == 2 || n == 3,
+        _ => false,
+    }
+}
+
+/// The reads of an expression; past a key it computes too, with
+/// `past_keys`.
+fn walk(expr: &str, past_keys: bool) -> Vec<Read<'_>> {
+    let bytes = expr.as_bytes();
     let mut out = Vec::new();
     let mut after_dot = false;
     let mut i = 0;
@@ -85,54 +239,59 @@ pub(crate) fn reads(expr: &str) -> Vec<(&str, Vec<String>)> {
             }
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 let start = i;
-                i = ident(i);
+                i = ident(bytes, i);
                 let name = &expr[start..i];
                 let quoted_prefix = matches!(bytes.get(i), Some(b'\'' | b'"'));
-                let called = bytes.get(skip_space(i)) == Some(&b'(');
+                let called = bytes.get(skip_space(bytes, i)) == Some(&b'(');
                 if after_dot || quoted_prefix || called {
                     after_dot = false;
                     continue;
                 }
                 let mut path = Vec::new();
+                // The reads in the keys the expression computes.
+                let mut within = Vec::new();
                 loop {
-                    let next = skip_space(i);
+                    let next = skip_space(bytes, i);
                     match bytes.get(next) {
                         Some(b'.') => {
-                            let field = skip_space(next + 1);
-                            let end = ident(field);
-                            if end == field || bytes.get(skip_space(end)) == Some(&b'(') {
+                            // A field, or an optional one: `.?field`.
+                            let mut field = skip_space(bytes, next + 1);
+                            if bytes.get(field) == Some(&b'?') {
+                                field = skip_space(bytes, field + 1);
+                            }
+                            let end = ident(bytes, field);
+                            if end == field || bytes.get(skip_space(bytes, end)) == Some(&b'(') {
                                 break;
                             }
-                            path.push(expr[field..end].to_owned());
+                            path.push(Some(expr[field..end].to_owned()));
                             i = end;
                         }
                         Some(b'[') => {
-                            let open = skip_space(next + 1);
-                            let Some(&q @ (b'\'' | b'"')) = bytes.get(open) else {
+                            if let Some((key, after)) = quoted_key(expr, next) {
+                                path.push(Some(key.to_owned()));
+                                i = after;
+                                continue;
+                            }
+                            // Without `past_keys`, the read stops at the
+                            // object that holds the key, which is secret
+                            // when any of its fields is.
+                            let close = closing(bytes, next).filter(|&c| bytes[c] == b']');
+                            let (true, Some(close)) = (past_keys, close) else {
                                 break;
                             };
-                            let Some(len) = expr[open + 1..].find(q as char) else {
-                                break;
-                            };
-                            let close = skip_space(open + 1 + len + 1);
-                            if bytes.get(close) != Some(&b']') {
-                                break;
-                            }
-                            let key = &expr[open + 1..open + 1 + len];
-                            // An escape, such as `\u0061`, names a key other
-                            // than the text: the read stops at the object
-                            // that holds it, which is secret when any of its
-                            // fields is.
-                            if key.contains('\\') {
-                                break;
-                            }
-                            path.push(key.to_owned());
+                            within.extend(walk(&expr[next + 1..close], true));
+                            path.push(None);
                             i = close + 1;
                         }
                         _ => break,
                     }
                 }
-                out.push((name, path));
+                out.push(Read {
+                    root: name,
+                    path,
+                    counted: counted(bytes, start, i),
+                });
+                out.append(&mut within);
                 after_dot = false;
             }
             _ => {
@@ -180,6 +339,8 @@ fn may_inline(manifest: &Manifest, path: &FieldPath) -> bool {
 /// What makes values secret in a template.
 pub(crate) struct Tracer<'a> {
     manifests: BTreeMap<&'a str, (&'a Manifest, Vec<FieldPath>)>,
+    /// The paths of the secret parameters.
+    parameters: Vec<Vec<String>>,
 }
 
 impl<'a> Tracer<'a> {
@@ -197,15 +358,47 @@ impl<'a> Tracer<'a> {
                 (m.id.as_str(), (m, inline))
             })
             .collect();
-        Tracer { manifests }
+        let parameters = spec
+            .parameters
+            .as_ref()
+            .map(crate::parameters::secret_parameters)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.path)
+            .collect();
+        Tracer {
+            manifests,
+            parameters,
+        }
     }
 
     /// Where an expression reads a secret value from, if it reads one:
     /// `secret()`, `the Secret of manifest "pw"` or `manifest "db" at
     /// spec.password`.
     pub(crate) fn source(&self, expr: &str) -> Option<String> {
+        // A digest shows nothing of what it reads.
+        if is_digest(expr) {
+            return None;
+        }
         if is_call(expr, SECRET_FUNCTION) {
             return Some("secret()".to_owned());
+        }
+        if is_call(expr, EXPAND_FUNCTION) {
+            return Some("expand(), whose values may hold any output".to_owned());
+        }
+        // A secret parameter, or an object that holds one; testing whether
+        // one is set reads nothing of it.
+        for read in reads_past_keys(expr) {
+            if read.root != "params" || read.counted {
+                continue;
+            }
+            if let Some(parameter) = self
+                .parameters
+                .iter()
+                .find(|p| crate::parameters::reaches(&read.path, p))
+            {
+                return Some(format!("the secret parameter {}", parameter.join(".")));
+            }
         }
         for (root, path) in reads(expr) {
             let Some((manifest, inline)) = self.manifests.get(root) else {
@@ -274,38 +467,98 @@ pub(crate) fn check(spec: &ResourceTemplateSpec) -> Result<(), Rejection> {
                 ));
             }
         }
-        for (path, text) in strings(&manifest.template) {
-            for expr in expressions(&text).unwrap_or_default() {
-                let Some(source) = tracer.source(expr) else {
-                    continue;
-                };
-                if !tracer.may_hold(manifest, &path) {
-                    let mut place = at!["manifests", i, "template"];
-                    place.extend(path.iter().cloned());
-                    return Err(outside(
-                        format!(
-                            "manifest {id:?} at {} holds a secret value, read from {source}; a secret value may land only in a Secret's data or stringData, and a secretKeyRef only names a Secret and its key. For an operator that takes a credential only in its custom resource's spec, list that field under the manifest's inlineSecrets",
-                            show(&path)
-                        ),
-                        place,
-                    ));
-                }
+        held_outside(
+            &tracer,
+            i,
+            manifest,
+            |expr| tracer.source(expr),
+            ", and a secretKeyRef only names a Secret and its key. For an operator that takes a credential only in its custom resource's spec, list that field under the manifest's inlineSecrets",
+        )?;
+    }
+    Ok(())
+}
+
+/// Refuses the manifest at `i` when an expression puts a secret value
+/// outside a Secret: `source` says where an expression's value comes from
+/// when it is secret, and `hint` ends the message.
+fn held_outside(
+    tracer: &Tracer,
+    i: usize,
+    manifest: &Manifest,
+    source: impl Fn(&str) -> Option<String>,
+    hint: &str,
+) -> Result<(), Rejection> {
+    for (path, text) in strings(&manifest.template) {
+        for expr in expressions(&text).unwrap_or_default() {
+            if let Some(source) = source(expr)
+                && !tracer.may_hold(manifest, &path)
+            {
+                let mut place = at!["manifests", i, "template"];
+                place.extend(path.iter().cloned());
+                return Err(outside(
+                    format!(
+                        "manifest {:?} at {} holds a secret value, read from {source}; a secret value may land only in a Secret's data or stringData{hint}",
+                        manifest.id,
+                        show(&path)
+                    ),
+                    place,
+                ));
             }
         }
     }
     Ok(())
 }
 
-/// The outputs that read a secret value, whatever their contracts say.
+/// Checks that no manifest puts a value `secret` calls secret outside a
+/// Secret: it takes the manifest and a read of an expression, as
+/// [`reads_past_keys`] finds it, and says where the value comes from when
+/// it is secret.
+pub(crate) fn check_reads(
+    spec: &ResourceTemplateSpec,
+    secret: impl Fn(&Manifest, &Read) -> Option<String>,
+) -> Result<(), Rejection> {
+    let tracer = Tracer::new(spec);
+    for (i, manifest) in spec.manifests.iter().enumerate() {
+        let source = |expr: &str| {
+            if is_digest(expr) {
+                return None;
+            }
+            reads_past_keys(expr)
+                .iter()
+                .find_map(|read| secret(manifest, read))
+        };
+        held_outside(&tracer, i, manifest, source, "")?;
+    }
+    Ok(())
+}
+
+/// The outputs that read a secret value, whatever their contracts say. An
+/// output that reads a slot's outputs, or a referenced resource's, counts
+/// as one, as any of them may be secret, and so does one that may reach
+/// them through a key it computes or by reading the whole slot.
 pub(crate) fn reading_secrets(spec: &ResourceTemplateSpec) -> BTreeSet<String> {
     let tracer = Tracer::new(spec);
+    let referenced = spec
+        .parameters
+        .as_ref()
+        .map(crate::refs::contracts)
+        .unwrap_or_default();
+    let reads_slot = |e: &str| {
+        reads(e)
+            .iter()
+            .any(|(root, path)| *root == crate::slots::DEPS && path.iter().any(|p| p == "outputs"))
+            || reads_past_keys(e).iter().any(|r| {
+                !crate::slots::reached(&spec.requires, None, r).is_empty()
+                    || !crate::refs::reached(&referenced, r).is_empty()
+            })
+    };
     spec.outputs
         .iter()
         .filter(|(_, text)| {
             expressions(text)
                 .unwrap_or_default()
                 .iter()
-                .any(|e| tracer.source(e).is_some())
+                .any(|e| tracer.source(e).is_some() || reads_slot(e))
         })
         .map(|(key, _)| key.clone())
         .collect()
@@ -356,6 +609,18 @@ pub fn secret_outputs(
     keys
 }
 
+/// Whether the template must write the contract key `key`: always, unless
+/// the key is required only `when` other keys have some value, and the
+/// template writes one of those keys as plain text with another value.
+fn required(spec: &ResourceTemplateSpec, key: &ContractKey) -> bool {
+    key.when
+        .iter()
+        .all(|(other, value)| match spec.outputs.get(other) {
+            Some(text) if expressions(text).is_ok_and(|e| e.is_empty()) => text == value,
+            _ => true,
+        })
+}
+
 /// Checks a template against the contracts it provides, found with `find`
 /// by `Contract` object name: each exists, the outputs have every key each
 /// requires, and every key a contract marks secret reads a secret value.
@@ -368,7 +633,7 @@ pub fn check_provides<'c>(
         if let Some(key) = found
             .keys
             .iter()
-            .find(|k| !spec.outputs.contains_key(&k.name))
+            .find(|k| !spec.outputs.contains_key(&k.name) && required(spec, k))
         {
             return Err(Rejection::new(
                 reason::MISSING_OUTPUT,
@@ -383,7 +648,9 @@ pub fn check_provides<'c>(
     let tracer = Tracer::new(spec);
     for (contract, found) in &contracts {
         for key in found.keys.iter().filter(|k| k.secret) {
-            let text = &spec.outputs[&key.name];
+            let Some(text) = spec.outputs.get(&key.name) else {
+                continue;
+            };
             let exprs = expressions(text).unwrap_or_default();
             if exprs.iter().any(|e| tracer.source(e).is_some()) {
                 continue;
@@ -487,6 +754,37 @@ mod tests {
         assert_eq!(secret.into_iter().collect::<Vec<_>>(), ["password"]);
     }
 
+    #[test]
+    fn a_key_required_when_another_has_a_value_is_required_unless_written_otherwise() {
+        let s3: ContractSpec = serde_json::from_value(json!({"keys": [
+            {"name": "host"},
+            {"name": "authMode"},
+            {"name": "password", "secret": true, "when": {"authMode": "keys"}},
+        ]}))
+        .expect("a contract");
+        let check = |auth_mode: &str, password: Option<&str>| {
+            let mut spec = template(json!([server()]), outputs(READ));
+            spec.outputs.insert("authMode".into(), auth_mode.into());
+            spec.outputs.remove("port");
+            match password {
+                Some(p) => spec.outputs.insert("password".into(), p.into()),
+                None => spec.outputs.remove("password"),
+            };
+            check_provides(&spec, |_| Some(&s3))
+        };
+        // authMode keys: the password is required, and secret.
+        let r = check("keys", None).expect_err("no password");
+        assert_eq!(r.reason, reason::MISSING_OUTPUT);
+        assert!(r.message.contains("\"password\""), "{r}");
+        check("keys", Some(READ)).expect("accepted with the password");
+        let r = check("keys", Some("${params.password}")).expect_err("not secret");
+        assert_eq!(r.reason, reason::SECRET_OUTSIDE_SECRET, "{r}");
+        // Another authMode, written as plain text: no password needed.
+        check("iam", None).expect("accepted without the password");
+        // An authMode computed at render time: the password is required.
+        check("${params.password}", None).expect_err("may be keys");
+    }
+
     fn with_manifest(manifest: Value) -> ResourceTemplateSpec {
         template(
             json!([server(), manifest]),
@@ -567,6 +865,62 @@ mod tests {
         let r = rejected(&annotated);
         assert_eq!(r.reason, reason::SECRET_OUTSIDE_SECRET);
         assert!(r.message.contains("metadata.annotations.pw"), "{r}");
+    }
+
+    #[test]
+    fn a_secret_parameter_outside_a_secret_is_rejected_naming_the_field() {
+        let with = |manifest: Value| -> ResourceTemplateSpec {
+            serde_json::from_value(json!({
+                "crd": {"group": "templates.example.com", "kind": "App", "plural": "apps", "version": "v1"},
+                "templateVersion": "1.0.0",
+                "parameters": {"type": "object", "properties": {
+                    "source": {"type": "object", "properties": {
+                        "url": {"type": "string"},
+                        "password": {"type": "string", "x-appbahn-secret": true},
+                    }},
+                }},
+                "manifests": [manifest],
+            }))
+            .expect("a template")
+        };
+        let cases = [
+            (
+                json!({"id": "config", "template": {"apiVersion": "v1", "kind": "ConfigMap",
+                    "metadata": {"name": "c"}, "data": {"pw": "${params.source.password}"}}}),
+                "manifest \"config\" at data.pw",
+            ),
+            (
+                json!({"id": "app", "template": {"apiVersion": "apps/v1", "kind": "Deployment",
+                    "metadata": {"name": "a", "annotations": {"example.com/pw": "${params.?source.?password.orValue('')}"}}}}),
+                "manifest \"app\" at metadata.annotations['example.com/pw']",
+            ),
+            (
+                json!({"id": "repo", "template": {"apiVersion": "git.example.com/v1", "kind": "Repo",
+                    "metadata": {"name": "r"}, "spec": {"source": "${params.source}"}}}),
+                "manifest \"repo\" at spec.source",
+            ),
+        ];
+        for (manifest, field) in cases {
+            let r = crate::check(&with(manifest)).expect_err("rejected");
+            assert_eq!(r.reason, reason::SECRET_OUTSIDE_SECRET, "{field}: {r}");
+            assert!(r.message.contains(field), "{field}: {r}");
+            assert!(
+                r.message.contains("the secret parameter source.password"),
+                "{field}: {r}"
+            );
+        }
+        // Into a Secret, its digest anywhere, and whether it is set
+        // anywhere: none shows the value.
+        crate::check(&with(
+            json!({"id": "git", "template": {"apiVersion": "v1", "kind": "Secret",
+            "metadata": {"name": "g"}, "stringData": {"password": "${params.source.password}"}}}),
+        ))
+        .expect("into a Secret");
+        crate::check(&with(json!({"id": "repo", "template": {"apiVersion": "git.example.com/v1", "kind": "Repo",
+            "metadata": {"name": "r", "annotations": {"hash": "${digest(params.source)}"}},
+            "spec": {"url": "${params.source.url}",
+                "secretRef": "${has(params.source.password) ? optional.of({'name': 'g'}) : optional.none()}"}}})))
+        .expect("a digest, a field beside it and whether it is set");
     }
 
     #[test]
@@ -673,6 +1027,86 @@ mod tests {
     }
 
     #[test]
+    fn reads_past_keys_go_on_past_a_computed_key_and_say_what_only_counts() {
+        let read = |root: &str, path: &[Option<&str>], counted: bool| {
+            (
+                root.to_owned(),
+                path.iter()
+                    .map(|p| p.map(str::to_owned))
+                    .collect::<Vec<_>>(),
+                counted,
+            )
+        };
+        let found = |expr: &str| {
+            reads_past_keys(expr)
+                .into_iter()
+                .map(|r| (r.root.to_owned(), r.path, r.counted))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            found("deps.topics[params.topic].outputs['pass' + 'word'] + x.y[\"a\\u0061\"]"),
+            [
+                read(
+                    "deps",
+                    &[Some("topics"), None, Some("outputs"), None],
+                    false
+                ),
+                read("params", &[Some("topic")], false),
+                read("x", &[Some("y"), None], false),
+            ]
+        );
+        assert_eq!(
+            found("size(a.b) + b.c.size() + int(has(c.d)) + size(e[f(g)])"),
+            [
+                read("a", &[Some("b")], true),
+                read("b", &[Some("c")], true),
+                read("c", &[Some("d")], true),
+                read("e", &[None], true),
+                read("g", &[], false),
+            ]
+        );
+        assert_eq!(
+            found("a.map(k, k) + b.map(k, k != '', k) + c.all(k, v, v) + d.transformList(i, v, v)"),
+            [
+                read("a", &[], true),
+                read("k", &[], false),
+                read("k", &[], false),
+                read("b", &[], true),
+                read("k", &[], false),
+                read("k", &[], false),
+                read("k", &[], false),
+                read("c", &[], false),
+                read("k", &[], false),
+                read("v", &[], false),
+                read("v", &[], false),
+                read("d", &[], false),
+                read("i", &[], false),
+                read("v", &[], false),
+                read("v", &[], false),
+            ]
+        );
+        assert_eq!(
+            found("x.size(a) + size(b, c) + size(d) + e"),
+            [
+                read("x", &[], false),
+                read("a", &[], false),
+                read("b", &[], false),
+                read("c", &[], false),
+                read("d", &[], true),
+                read("e", &[], false),
+            ]
+        );
+        // Unlike reads, which stop at the computed key.
+        assert_eq!(
+            reads("deps.topics[params.topic].outputs.password"),
+            [
+                ("deps", vec!["topics".to_owned()]),
+                ("params", vec!["topic".to_owned()])
+            ]
+        );
+    }
+
+    #[test]
     fn reads_follow_fields_and_quoted_keys_from_a_root() {
         assert_eq!(
             reads("db.spec['password'] + string(x) + y.data[\"a.b\"].c"),
@@ -688,6 +1122,11 @@ mod tests {
         assert_eq!(
             reads("'db.spec' + size(z.items)"),
             [("z", vec!["items".to_owned()])]
+        );
+        // Optional fields and keys are fields and keys.
+        assert_eq!(
+            reads("db.?spec[?'password'].orValue('')"),
+            [("db", vec!["spec".to_owned(), "password".to_owned()])]
         );
         assert_eq!(
             reads("db.status.exists(c, c)"),

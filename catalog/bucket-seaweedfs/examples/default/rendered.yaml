@@ -1,0 +1,82 @@
+---
+apiVersion: seaweed.seaweedfs.com/v1
+kind: S3Identity
+metadata:
+  annotations:
+    appbahn.cloud/manifest: identity
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: bucket-seaweedfs
+  name: uploads
+  namespace: bucket-seaweedfs-default
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: BucketSeaweedFS
+    name: uploads
+spec:
+  name: bucket-seaweedfs-default-uploads-12173a73
+  seaweedRef:
+    name: seaweedfs
+    namespace: seaweedfs
+---
+apiVersion: seaweed.seaweedfs.com/v1
+kind: S3Credentials
+metadata:
+  annotations:
+    appbahn.cloud/manifest: credentials
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: bucket-seaweedfs
+  name: uploads
+  namespace: bucket-seaweedfs-default
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: BucketSeaweedFS
+    name: uploads
+spec:
+  identityRef:
+    name: uploads
+  seaweedRef:
+    name: seaweedfs
+    namespace: seaweedfs
+  secretRef:
+    accessKeyField: accessKeyId
+    name: uploads-seaweedfs-key
+    secretKeyField: secretAccessKey
+---
+apiVersion: seaweed.seaweedfs.com/v1
+kind: Bucket
+metadata:
+  annotations:
+    appbahn.cloud/manifest: bucket
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: bucket-seaweedfs
+  name: uploads
+  namespace: bucket-seaweedfs-default
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: BucketSeaweedFS
+    name: uploads
+spec:
+  access:
+  - actions:
+    - Read
+    - Write
+    - List
+    user: bucket-seaweedfs-default-uploads-12173a73
+  adoptExisting: true
+  name: bucket-seaweedfs-default-uploads-12173a73
+  quota:
+    enforce: true
+    size: 10Gi
+  reclaimPolicy: Retain
+  seaweedRef:
+    name: seaweedfs
+    namespace: seaweedfs

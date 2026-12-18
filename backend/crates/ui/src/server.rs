@@ -9,6 +9,7 @@
 //! describes them come from one router, so none is served undescribed; the
 //! web app's client is generated from that document.
 
+use std::collections::BTreeSet;
 use std::path::Path as FsPath;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -204,8 +205,22 @@ impl App {
         }
     }
 
+    /// Whether the cluster lets the person do what `question` asks; a
+    /// review that fails says no.
+    async fn allowed(&self, user: &User, question: &crate::access::Question) -> bool {
+        match self.reviews.check(user, question).await {
+            Ok(answer) => answer.allowed,
+            Err(e) => {
+                tracing::warn!(error = %e, user = %user.username, "an access review failed");
+                false
+            }
+        }
+    }
+
     /// A namespace's instances as the person may see them: those of every
-    /// kind they may list there.
+    /// kind they may list there, with the resources each uses that they may
+    /// read, the grants and claims on each and the workloads each rendered,
+    /// as far as they may list them.
     async fn instances(&self, user: &User, namespace: &str) -> Instances {
         let _ = tokio::time::timeout(Duration::from_secs(10), self.cache.ready()).await;
         let crds = self.cache.kinds();
@@ -243,8 +258,49 @@ impl App {
             Ok(a) if a.allowed => self.cache.namespaces(),
             _ => Vec::new(),
         };
-        let mut list = instances::list(namespace, kinds);
+        let questions = instances::workload_questions(
+            namespace,
+            &kinds,
+            &self.cache,
+            self.cache.certificates_served(),
+        );
+        let answers =
+            futures::future::join_all(questions.iter().map(|q| self.allowed(user, q))).await;
+        let lacking: BTreeSet<String> = questions
+            .iter()
+            .zip(answers)
+            .filter(|(_, allowed)| !allowed)
+            .map(|(q, _)| q.permission())
+            .collect();
+        let mut list = instances::list(namespace, kinds, &self.cache, &lacking);
         for instance in &mut list {
+            for dependency in &mut instance.dependencies {
+                if let Some(crd) = &dependency.crd {
+                    let at = dependency.namespace.as_deref().unwrap_or(namespace);
+                    let question = instances::question(crd, at);
+                    dependency.readable = self.allowed(user, &question).await;
+                }
+            }
+            let shareable = templates
+                .iter()
+                .any(|t| t.spec.crd.crd_name() == instance.crd && t.spec.tenancy.is_some());
+            if shareable {
+                let question = instances::sharing_question("resourcegrants", namespace);
+                if !self.allowed(user, &question).await {
+                    instance.grants.clear();
+                    instance.grants_denied = Some(question.permission());
+                }
+                let question = instances::sharing_question("resourceclaims", namespace);
+                if !self.allowed(user, &question).await {
+                    instance.claims.clear();
+                    instance.claims_denied = Some(question.permission());
+                }
+            } else {
+                // Only an instance whose template has a tenancy can be
+                // shared; the others show none, whatever names them.
+                instance.grants.clear();
+                instance.claims.clear();
+            }
             let Some(secret) = &instance.binding_secret else {
                 continue;
             };
@@ -252,13 +308,7 @@ impl App {
                 continue;
             }
             let question = instances::reveal_question(namespace, secret);
-            let allowed = match self.reviews.check(user, &question).await {
-                Ok(answer) => answer.allowed,
-                Err(e) => {
-                    tracing::warn!(error = %e, user = %user.username, "an access review failed");
-                    false
-                }
-            };
+            let allowed = self.allowed(user, &question).await;
             instance.reveal = Some(instances::Reveal {
                 allowed,
                 permission: question.permission(),

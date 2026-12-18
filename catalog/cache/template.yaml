@@ -1,0 +1,100 @@
+# A Valkey cache on the official Valkey operator: one `ValkeyCluster` of a
+# single server per instance, so clients connect as to one server, and its
+# address and password in a binding Secret that follows the contract
+# redis/v1. Valkey runs its official image, pinned by digest.
+#
+# The operator does not generate a password for a user it is given, so the
+# template draws one with randomString: it is drawn when the password Secret
+# is created and kept afterwards, so it changes only with a new cache.
+apiVersion: appbahn.cloud/v1alpha1
+kind: ResourceTemplate
+metadata:
+  name: cache
+spec:
+  crd:
+    group: templates.appbahn.cloud
+    kind: Cache
+    plural: caches
+    version: v1
+  templateVersion: 1.1.0
+  requiredCRDs:
+    - apiVersion: valkey.io/v1alpha1
+      kind: ValkeyCluster
+  installHint: "Install the Valkey operator: https://github.com/valkey-io/valkey-operator/blob/main/docs/quickstart.md"
+  # The operator runs each server's StatefulSet from a ValkeyNode the
+  # ValkeyCluster owns: the UI reads them to show the StatefulSet.
+  observes: [valkey.io/ValkeyNode]
+  parameters:
+    type: object
+    properties:
+      size:
+        description: "How much memory and CPU the server gets: small 256Mi, medium 1Gi, large 4Gi."
+        type: string
+        enum: [small, medium, large]
+        default: small
+      persistence:
+        description: Whether the data is kept on a volume, so it survives a restart of the server. It is fixed when the cache is created.
+        type: boolean
+        default: false
+        x-kubernetes-validations:
+          - rule: "self == oldSelf"
+            message: "persistence is fixed once the cache exists: the server's volume cannot be added or removed"
+  manifests:
+    - id: password
+      template:
+        apiVersion: v1
+        kind: Secret
+        metadata:
+          name: ${resource.metadata.name}-cache-password
+        stringData:
+          password: ${randomString(32)}
+    - id: valkey
+      template:
+        apiVersion: valkey.io/v1alpha1
+        kind: ValkeyCluster
+        metadata:
+          name: ${resource.metadata.name}
+        spec:
+          image: valkey/valkey:9.0.9@sha256:576f01afef3e5fa0110d73dfc24b33369a16c74c16d5f31846c71fc345355d9d
+          shards: 1
+          replicasPerShard: 0
+          exporter:
+            enabled: false
+          resources:
+            requests:
+              cpu: "${{'small': '100m', 'medium': '500m', 'large': '1'}[params.size]}"
+              memory: "${{'small': '256Mi', 'medium': '1Gi', 'large': '4Gi'}[params.size]}"
+            limits:
+              memory: "${{'small': '256Mi', 'medium': '1Gi', 'large': '4Gi'}[params.size]}"
+          # Three quarters of the memory is for data, the rest for the server
+          # itself and for rewriting the append-only file. Without
+          # persistence it is a cache and evicts the least recently used keys
+          # when full; with it, it refuses writes instead.
+          config:
+            maxmemory: "${{'small': '192mb', 'medium': '768mb', 'large': '3gb'}[params.size]}"
+            maxmemory-policy: "${params.persistence ? 'noeviction' : 'allkeys-lru'}"
+            appendonly: "${params.persistence ? 'yes' : 'no'}"
+          # The operator reads the field's presence as a volume, which it
+          # deletes with the cluster or keeps, as `deletionPolicy` says, so
+          # without persistence the field is left out.
+          persistence: >-
+            ${params.persistence
+              ? optional.of({
+                  'size': {'small': '1Gi', 'medium': '4Gi', 'large': '16Gi'}[params.size],
+                  'reclaimPolicy': resource.spec.deletionPolicy})
+              : optional.none()}
+          acl:
+            users:
+              - name: default
+                password:
+                  secret:
+                    name: ${password.metadata.name}
+                    keys: [password]
+                permissions: "~* &* +@all"
+  readyWhen: "${has(valkey.status.state) && valkey.status.state == 'Ready'}"
+  provides:
+    - redis/v1
+  outputs:
+    host: valkey-${valkey.metadata.name}
+    port: "6379"
+    password: ${secret(password.metadata.name).password}

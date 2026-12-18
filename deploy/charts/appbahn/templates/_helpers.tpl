@@ -21,3 +21,23 @@ appVersion: include "appbahn.image" . */}}
 {{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
 {{- end }}
 {{- end }}
+
+{{/* The pod spec's fields both workloads share: the image's pull secrets,
+the security context, and the component's nodeSelector, tolerations and
+affinity: include "appbahn.pod" (list . .Values.<component>) */}}
+{{- define "appbahn.pod" -}}
+{{- with (index . 0).Values.imagePullSecrets -}}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{ end -}}
+securityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+{{- range $field := list "nodeSelector" "tolerations" "affinity" }}
+{{- with index $ 1 $field }}
+{{ $field }}:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,22 @@
+---
+apiVersion: objectbucket.io/v1alpha1
+kind: ObjectBucketClaim
+metadata:
+  annotations:
+    appbahn.cloud/manifest: claim
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: bucket-ceph
+  name: archive
+  namespace: bucket-ceph-quota
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: BucketCeph
+    name: archive
+spec:
+  additionalConfig:
+    maxSize: 100Gi
+  generateBucketName: archive
+  storageClassName: rook-ceph-retain-bucket

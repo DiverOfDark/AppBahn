@@ -1,7 +1,30 @@
 # A PostgreSQL database on CloudNativePG: one `Cluster` per instance, and
 # its credentials in a binding Secret that follows the contract
 # postgresql/v1. Each major version runs CloudNativePG's standard image of
-# its latest minor release, pinned by digest.
+# its latest minor release, pinned by digest. CloudNativePG creates and owns
+# the servers' volumes and deletes them with the Cluster: the parameter
+# `storage` may only grow, and `storageClass` is fixed once the database
+# exists, as their validation rules say.
+#
+# With its slot `backup` filled by a bucket of the contract s3/v1, the
+# database backs up to that bucket through CloudNativePG's Barman Cloud
+# plugin: an `ObjectStore` for the bucket, WAL archived continuously, and a
+# `ScheduledBackup` that takes a base backup on `backupSchedule`, the first
+# one at once; backups older than `backupRetention` are deleted. Each
+# database writes under its own name in the bucket, so several can share
+# one. A new instance with `adopt: {backup: {instance: <name>}}` restores
+# the latest backup of the database `<name>` from the bucket of its own
+# `backup` slot, and backs up there under its own name from then on.
+# Backups need CloudNativePG's Barman Cloud plugin, which is not a required
+# CRD, so a database without backups needs CloudNativePG alone; without the
+# plugin, a database with a `backup` slot cannot apply its `ObjectStore`.
+#
+# An instance can be granted to other namespaces: each consumer there gets a
+# tenant of its own, a role in the Cluster's `spec.managed.roles` and a
+# `Database` of its own, owned by the superuser, with a schema the role owns,
+# which comes first in the role's search path. The role has full DDL in its
+# schema, is no superuser, and cannot create extensions or reach another
+# tenant's data. Deleting the consumer drops its database and its role.
 apiVersion: appbahn.cloud/v1alpha1
 kind: ResourceTemplate
 metadata:
@@ -12,38 +35,93 @@ spec:
     kind: Postgres
     plural: postgres
     version: v1
-  templateVersion: 1.0.0
+  templateVersion: 1.2.0
   requiredCRDs:
     - apiVersion: postgresql.cnpg.io/v1
       kind: Cluster
-  installHint: "Install CloudNativePG: https://cloudnative-pg.io/documentation/current/installation_upgrade/"
+  installHint: "Install CloudNativePG: https://cloudnative-pg.io/documentation/current/installation_upgrade/ and, for backups, its Barman Cloud plugin: https://cloudnative-pg.io/plugin-barman-cloud/docs/installation/"
   parameters:
     type: object
     properties:
       size:
-        description: "How many servers and how much CPU and memory each gets: small is 1 server, medium 2, large 3, with failover to a replica."
+        description: "How much CPU and memory each server gets, and how many servers there are unless instances says: small is 1 server, medium 2, large 3, with failover to a replica."
         type: string
         enum: [small, medium, large]
         default: small
+      instances:
+        description: "How many servers run, with failover to a replica from 2 on; 0 takes the number from size."
+        type: integer
+        minimum: 0
+        maximum: 9
+        default: 0
       storage:
-        description: The size of each server's volume, such as 10Gi.
+        description: "The size of each server's volume, such as 10Gi. It may only grow: raising it grows the volumes where their StorageClass allows volume expansion."
         type: string
         pattern: "^[1-9][0-9]*(Mi|Gi|Ti)$"
         default: 10Gi
+        x-kubernetes-validations:
+          - rule: "quantity(self).compareTo(quantity(oldSelf)) >= 0"
+            message: "storage may only grow: a volume cannot shrink"
+      storageClass:
+        description: "The StorageClass of the servers' volumes; empty for the cluster's default. Fixed once the database exists: moving to another class is a migration."
+        type: string
+        default: ""
+        x-kubernetes-validations:
+          - rule: "self == oldSelf"
+            message: "storageClass is fixed once the database exists: moving to another class is a migration"
       version:
         description: The PostgreSQL major version.
         type: integer
         enum: [15, 16, 17, 18]
         default: 18
+      backupSchedule:
+        description: "When to take a base backup, with the slot backup filled: a cron expression with seconds, such as 0 0 3 * * * for 03:00 every day. WAL is archived continuously in between."
+        type: string
+        pattern: "^(@[a-z]+|[^ ]+( [^ ]+){5})$"
+        default: "0 0 3 * * *"
+      backupRetention:
+        description: "How long backups are kept, with the slot backup filled: days, weeks or months, such as 30d, 4w or 6m."
+        type: string
+        pattern: "^[1-9][0-9]*[dwm]$"
+        default: 30d
+  requires:
+    backup:
+      contract: s3/v1
+      optional: true
+  restoreFrom: [backup]
   manifests:
+    # Where the backups go: the bucket of the slot backup.
+    - id: store
+      includeWhen: ${has(deps.backup)}
+      template:
+        apiVersion: barmancloud.cnpg.io/v1
+        kind: ObjectStore
+        metadata:
+          name: ${resource.metadata.name}-backup
+        spec:
+          retentionPolicy: ${params.backupRetention}
+          configuration:
+            destinationPath: s3://${deps.backup.outputs.bucket}/
+            endpointURL: ${deps.backup.outputs.endpoint}
+            s3Credentials: >-
+              ${deps.backup.outputs.authMode == 'keys'
+                ? dyn({
+                    'accessKeyId': {'name': deps.backup.bindingSecret, 'key': 'accessKeyId'},
+                    'secretAccessKey': {'name': deps.backup.bindingSecret, 'key': 'secretAccessKey'},
+                    'region': {'name': deps.backup.bindingSecret, 'key': 'region'}
+                  })
+                : dyn({'inheritFromIAMRole': true})}
+    # The bootstrap and the backups it restores from count only when the
+    # Cluster is created.
     - id: db
+      yields: [spec.bootstrap, spec.externalClusters]
       template:
         apiVersion: postgresql.cnpg.io/v1
         kind: Cluster
         metadata:
           name: ${resource.metadata.name}
         spec:
-          instances: "${{'small': 1, 'medium': 2, 'large': 3}[params.size]}"
+          instances: "${params.instances > 0 ? params.instances : {'small': 1, 'medium': 2, 'large': 3}[params.size]}"
           imageName: >-
             ${{
               15: 'ghcr.io/cloudnative-pg/postgresql:15.20-standard-trixie@sha256:30ef5aecd9afb6f871a0110eb30b2b62c5bfa0fe30efe75e086aa252c2abd387',
@@ -57,8 +135,51 @@ spec:
               memory: "${{'small': '512Mi', 'medium': '2Gi', 'large': '8Gi'}[params.size]}"
             limits:
               memory: "${{'small': '512Mi', 'medium': '2Gi', 'large': '8Gi'}[params.size]}"
-          storage:
-            size: ${params.storage}
+          storage: >-
+            ${params.storageClass == ''
+              ? {'size': params.storage}
+              : {'size': params.storage, 'storageClass': params.storageClass}}
+          plugins: >-
+            ${has(deps.backup)
+              ? optional.of([{
+                  'name': 'barman-cloud.cloudnative-pg.io',
+                  'isWALArchiver': true,
+                  'parameters': {'barmanObjectName': resource.metadata.name + '-backup'}
+                }])
+              : optional.none()}
+          bootstrap: >-
+            ${has(resource.spec.adopt) && has(resource.spec.adopt.backup)
+              ? optional.of({'recovery': {'source': 'origin', 'database': 'app', 'owner': 'app'}})
+              : optional.none()}
+          externalClusters: >-
+            ${has(resource.spec.adopt) && has(resource.spec.adopt.backup)
+              ? optional.of([{
+                  'name': 'origin',
+                  'plugin': {
+                    'name': 'barman-cloud.cloudnative-pg.io',
+                    'parameters': {
+                      'barmanObjectName': resource.metadata.name + '-backup',
+                      'serverName': resource.spec.adopt.backup.instance
+                    }
+                  }
+                }])
+              : optional.none()}
+    - id: schedule
+      includeWhen: ${has(deps.backup)}
+      template:
+        apiVersion: postgresql.cnpg.io/v1
+        kind: ScheduledBackup
+        metadata:
+          name: ${resource.metadata.name}
+        spec:
+          cluster:
+            name: ${db.metadata.name}
+          schedule: ${params.backupSchedule}
+          immediate: true
+          backupOwnerReference: self
+          method: plugin
+          pluginConfiguration:
+            name: barman-cloud.cloudnative-pg.io
   readyWhen: "${has(db.status.readyInstances) && db.status.readyInstances == db.spec.instances}"
   provides:
     - postgresql/v1
@@ -72,3 +193,78 @@ spec:
     sslmode: require
     version: ${string(params.version)}
     ca.crt: ${secret(db.metadata.name + '-ca')['ca.crt']}
+  ui:
+    groups:
+      - title: Database
+        fields: [version, size, instances]
+      - title: Storage
+        fields: [storage, storageClass]
+      - title: Backups
+        fields: [backupSchedule, backupRetention]
+    widgets:
+      version: { type: select }
+      size:
+        {
+          type: radio,
+          labels:
+            {
+              small: "Small: 1 server",
+              medium: "Medium: 2 servers",
+              large: "Large: 3 servers",
+            },
+        }
+      instances: { type: number }
+      storage: { type: text }
+      storageClass: { type: clusterPicker, kind: StorageClass }
+      backupSchedule: { type: text }
+      backupRetention: { type: text }
+  tenancy:
+    contract: postgresql/v1
+    manifests:
+      - id: database
+        template:
+          apiVersion: postgresql.cnpg.io/v1
+          kind: Database
+          metadata:
+            name: ${claim.metadata.name}
+          spec:
+            cluster:
+              name: ${db.metadata.name}
+            name: ${claim.metadata.name}
+            owner: postgres
+            databaseReclaimPolicy: delete
+            schemas:
+              - name: ${claim.metadata.name}
+                owner: ${claim.metadata.name}
+    # Each tenant's role, with the password the controller generated for the
+    # claim. A role marked absent stays until CloudNativePG reports it
+    # dropped.
+    aggregate:
+      - manifest: db
+        field: spec.managed.roles
+        key: name
+        entry:
+          name: ${claim.metadata.name}
+          login: true
+          passwordSecret:
+            name: ${claim.metadata.name}-credentials
+        absent:
+          ensure: absent
+          passwordSecret: null
+        gone: >-
+          ${claim.metadata.name in db.?status.?managedRolesStatus.?byStatus.?reconciled.orValue([])
+            && !(claim.metadata.name in db.?status.?managedRolesStatus.?cannotReconcile.orValue({}))}
+    readyWhen: >-
+      ${database.?status.?applied.orValue(false)
+        && database.?status.?observedGeneration.orValue(0) == database.metadata.generation
+        && claim.metadata.name in db.?status.?managedRolesStatus.?byStatus.?reconciled.orValue([])}
+    outputs:
+      host: ${db.metadata.name}-rw.${db.metadata.namespace}.svc
+      port: "5432"
+      database: ${claim.metadata.name}
+      username: ${claim.metadata.name}
+      password: ${secret(claim.metadata.name + '-credentials').password}
+      uri: postgresql://${claim.metadata.name}:${secret(claim.metadata.name + '-credentials').password}@${db.metadata.name}-rw.${db.metadata.namespace}.svc:5432/${claim.metadata.name}
+      sslmode: require
+      version: ${string(params.version)}
+      ca.crt: ${secret(db.metadata.name + '-ca')['ca.crt']}

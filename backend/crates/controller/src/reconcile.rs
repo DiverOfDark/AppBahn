@@ -2,12 +2,15 @@
 //! settle which template owns a kind, apply the generated CRD and its roles,
 //! start reconciling the kind's instances, and report `Accepted` and whether
 //! the CRDs the template requires are installed, `RequirementsMet`. A change
-//! to a `Contract` checks the templates that provide it again; a change to
-//! the kinds the cluster's CRDs serve checks every template again.
+//! to a `Contract` checks the templates that provide it, have a slot of it
+//! or give it to their tenants again; a change to
+//! the kinds the cluster's CRDs serve checks the templates that require
+//! them again.
 //!
 //! A template has no finalizer: deleting it completes at once, and leaves
 //! its CRD, its roles and its instances in place. Its kind's reconciler
-//! stops; applying the template again picks them up.
+//! stops, and an instance deleted meanwhile is let go even when it was in
+//! use; applying the template again picks the rest up.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -17,7 +20,7 @@ use appbahn_api::{
     ACCEPTED, Contract, ContractRef, FIELD_MANAGER, REQUIREMENTS_MET, ResourceTemplate,
     TEMPLATE_LABEL,
 };
-use futures::StreamExt;
+use futures::{Stream, StreamExt};
 use k8s_openapi::api::rbac::v1::ClusterRole;
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
@@ -28,6 +31,7 @@ use kube::runtime::reflector::{self, ObjectRef, Store};
 use kube::runtime::{Controller, WatchStreamExt, watcher};
 use kube::{Api, Client, Error, ResourceExt};
 use serde_json::json;
+use tokio::sync::mpsc;
 
 use crate::compat;
 use crate::conflict::{Claim, winner};
@@ -35,7 +39,7 @@ use crate::crd;
 use crate::instances::Kinds;
 use crate::rbac;
 use crate::requirements::{self, Installed};
-use appbahn_template::{Rejection, check, check_provides};
+use appbahn_template::{Rejection, check, check_contracts};
 
 /// The reasons the reconciler gives, besides those of the check.
 pub mod reason {
@@ -59,9 +63,14 @@ struct Context {
 }
 
 /// Follows the `Contract`s into a store, until the process ends, and returns
-/// the store once it holds them all.
-pub(crate) async fn contracts(client: &Client) -> Store<Contract> {
+/// the store once it holds them all, with the names of the contracts that
+/// change, each sent only once the store holds the change: a template
+/// checked on such a name reads the contract it was woken for.
+pub(crate) async fn contracts(
+    client: &Client,
+) -> (Store<Contract>, impl Stream<Item = String> + Send + 'static) {
     let (store, writer) = reflector::store();
+    let (changed_tx, changed_rx) = mpsc::unbounded_channel();
     let stream = reflector::reflector(
         writer,
         watcher(
@@ -70,12 +79,16 @@ pub(crate) async fn contracts(client: &Client) -> Store<Contract> {
         ),
     )
     .default_backoff()
-    .applied_objects();
+    .touched_objects();
     tokio::spawn(async move {
         let mut stream = std::pin::pin!(stream);
         while let Some(event) = stream.next().await {
-            if let Err(error) = event {
-                tracing::warn!(%error, "watching contracts failed");
+            match event {
+                // Nobody may be listening yet, or any more.
+                Ok(contract) => {
+                    let _ = changed_tx.send(contract.name_any());
+                }
+                Err(error) => tracing::warn!(%error, "watching contracts failed"),
             }
         }
     });
@@ -85,7 +98,35 @@ pub(crate) async fn contracts(client: &Client) -> Store<Contract> {
     {
         tracing::warn!("the contracts are not listed after 60 seconds");
     }
-    store
+    let changed = futures::stream::unfold(changed_rx, |mut rx| async move {
+        rx.recv().await.map(|name| (name, rx))
+    });
+    (store, changed)
+}
+
+/// Whether `template` provides the contract whose object is named `name`,
+/// has a slot or a reference parameter of it or gives it to its tenants.
+fn uses_contract(template: &ResourceTemplate, name: &str) -> bool {
+    let referenced = template
+        .spec
+        .parameters
+        .as_ref()
+        .map(appbahn_template::refs::contracts)
+        .unwrap_or_default();
+    template
+        .spec
+        .provides
+        .iter()
+        .chain(
+            template
+                .spec
+                .requires
+                .values()
+                .filter_map(|s| s.contract.as_ref()),
+        )
+        .chain(template.spec.tenancy.iter().map(|t| &t.contract))
+        .chain(&referenced)
+        .any(|p| ContractRef::parse(p).is_ok_and(|c| c.object_name() == name))
 }
 
 /// Runs the template controller until the process is told to stop.
@@ -96,8 +137,14 @@ pub async fn run(client: Client) {
     let store = controller.store();
     let lookup = store.clone();
     let providers = store.clone();
-    let contracts = contracts(&client).await;
+    let requiring = store.clone();
+    let (contracts, changed_contracts) = contracts(&client).await;
     let (installed, served) = Installed::follow(&client).await;
+    tokio::spawn(crate::instances::release_orphans(
+        client.clone(),
+        store.clone(),
+    ));
+    tokio::spawn(crate::observed::run(client.clone(), installed.clone()));
     let context = Arc::new(Context {
         kinds: Kinds::new(
             client.clone(),
@@ -110,10 +157,34 @@ pub async fn run(client: Client) {
         contracts,
         installed,
     });
+    // A kind a CRD starts or stops serving meets or breaks the requirements
+    // of the templates that require it, and of no other. A template's own
+    // generated CRD wakes it through the watch below.
+    let served = served.flat_map(move |changed| {
+        let concerned: Vec<_> = requiring
+            .state()
+            .into_iter()
+            .filter(|t| Installed::concerns(&t.spec.required_crds, &changed))
+            .map(|t| ObjectRef::from_obj(&*t))
+            .collect();
+        futures::stream::iter(concerned)
+    });
+    // A new, changed or deleted contract checks the templates that provide
+    // it, have a slot of it or give it to their tenants. The names come
+    // from the contracts' own store, after it holds the change, so the
+    // check never reads the contract as it was before.
+    let contracted = changed_contracts.flat_map(move |name| {
+        let concerned: Vec<_> = providers
+            .state()
+            .into_iter()
+            .filter(|t| uses_contract(t, &name))
+            .map(|t| ObjectRef::from_obj(&*t))
+            .collect();
+        futures::stream::iter(concerned)
+    });
     controller
-        // A CRD installed or removed may meet or break any template's
-        // requirements.
-        .reconcile_all_on(served)
+        .reconcile_on(served)
+        .reconcile_on(contracted)
         // An edit to a generated CRD, its labels included, wakes the
         // template that claims it, which applies it again.
         .watches(crds, watcher::Config::default(), move |crd| {
@@ -128,25 +199,6 @@ pub async fn run(client: Client) {
                 .map(|t| ObjectRef::from_obj(&*t))
                 .collect::<Vec<_>>()
         })
-        // A new or changed contract checks the templates that provide it.
-        .watches(
-            Api::<Contract>::all(client),
-            watcher::Config::default(),
-            move |contract| {
-                let name = contract.name_any();
-                providers
-                    .state()
-                    .into_iter()
-                    .filter(move |t| {
-                        t.spec
-                            .provides
-                            .iter()
-                            .any(|p| ContractRef::parse(p).is_ok_and(|c| c.object_name() == name))
-                    })
-                    .map(|t| ObjectRef::from_obj(&*t))
-                    .collect::<Vec<_>>()
-            },
-        )
         .shutdown_on_signal()
         .run(reconcile, error_policy, context)
         .for_each(|result| async move {
@@ -164,7 +216,7 @@ pub async fn run(client: Client) {
 
 fn error_policy(_: Arc<ResourceTemplate>, error: &Error, _: Arc<Context>) -> Action {
     tracing::warn!(%error, "retrying");
-    Action::requeue(Duration::from_secs(5))
+    Action::requeue(crate::retry())
 }
 
 async fn reconcile(template: Arc<ResourceTemplate>, ctx: Arc<Context>) -> Result<Action, Error> {
@@ -177,7 +229,7 @@ async fn reconcile(template: Arc<ResourceTemplate>, ctx: Arc<Context>) -> Result
         .map(|c| (c.name_any(), c))
         .collect();
     let checked = check(&template.spec).and_then(|checked| {
-        check_provides(&template.spec, |name| contracts.get(name).map(|c| &c.spec))
+        check_contracts(&template.spec, |name| contracts.get(name).map(|c| &c.spec))
             .map(|()| checked)
     });
     let outcome = match checked {
@@ -426,4 +478,39 @@ async fn report(
         )
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_contract_concerns_the_templates_that_provide_it_have_a_slot_of_it_or_give_it_to_tenants() {
+        let template = |spec: serde_json::Value| -> ResourceTemplate {
+            let mut full = json!({
+                "crd": {"group": "templates.appbahn.cloud", "kind": "Toy", "plural": "toys", "version": "v1"},
+                "templateVersion": "1.0.0",
+                "parameters": {"type": "object"},
+                "manifests": [],
+            });
+            full.as_object_mut()
+                .expect("an object")
+                .extend(spec.as_object().expect("an object").clone());
+            serde_json::from_value(json!({
+                "apiVersion": "appbahn.cloud/v1alpha1",
+                "kind": "ResourceTemplate",
+                "metadata": {"name": "toy"},
+                "spec": full,
+            }))
+            .expect("a template")
+        };
+        let provider = template(json!({"provides": ["toy/v1"]}));
+        let slotted =
+            template(json!({"requires": {"cache": {"contract": "toy/v1", "optional": true}}}));
+        let unrelated = template(json!({"requires": {"db": {"contract": "postgresql/v1"}}}));
+        assert!(uses_contract(&provider, "toy-v1"));
+        assert!(uses_contract(&slotted, "toy-v1"));
+        assert!(!uses_contract(&unrelated, "toy-v1"));
+        assert!(!uses_contract(&slotted, "toy-v2"));
+    }
 }

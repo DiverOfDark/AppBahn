@@ -1,0 +1,76 @@
+---
+apiVersion: kafka.strimzi.io/v1
+kind: Kafka
+metadata:
+  annotations:
+    appbahn.cloud/manifest: cluster
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: kafka
+  name: orders-stream
+  namespace: kafka-large
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: Kafka
+    name: orders-stream
+spec:
+  entityOperator:
+    template:
+      topicOperatorContainer:
+        env:
+        - name: STRIMZI_USE_FINALIZERS
+          value: "false"
+    topicOperator: {}
+  kafka:
+    config:
+      default.replication.factor: 3
+      min.insync.replicas: 2
+      offsets.topic.replication.factor: 3
+      transaction.state.log.min.isr: 2
+      transaction.state.log.replication.factor: 3
+    listeners:
+    - name: tls
+      port: 9093
+      tls: true
+      type: internal
+    version: "4.2.2"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  annotations:
+    appbahn.cloud/manifest: nodes
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: kafka
+    strimzi.io/cluster: orders-stream
+  name: orders-stream-nodes
+  namespace: kafka-large
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: Kafka
+    name: orders-stream
+spec:
+  replicas: 3
+  resources:
+    limits:
+      memory: 8Gi
+    requests:
+      cpu: "2"
+      memory: 8Gi
+  roles:
+  - controller
+  - broker
+  storage:
+    type: jbod
+    volumes:
+    - class: fast-ssd
+      deleteClaim: true
+      id: 0
+      kraftMetadata: shared
+      size: 500Gi
+      type: persistent-claim

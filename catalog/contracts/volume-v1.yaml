@@ -1,0 +1,12 @@
+# A volume an app mounts: the PersistentVolumeClaim to mount, in the app's
+# own namespace, and how nodes may mount it: ReadWriteOnce, one node at a
+# time, or ReadWriteMany, any number at once. Neither is secret.
+apiVersion: appbahn.cloud/v1alpha1
+kind: Contract
+metadata:
+  name: volume-v1
+spec:
+  description: A volume to mount, as its PersistentVolumeClaim, and its access mode.
+  keys:
+    - name: claimName
+    - name: accessMode

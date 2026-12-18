@@ -15,13 +15,16 @@ export type TemplateStatus = Schemas["TemplateStatus"];
 export type Instances = Schemas["Instances"];
 export type Instance = Schemas["Instance"];
 export type InstanceState = Schemas["InstanceState"];
+export type Dependency = Schemas["Dependency"];
+export type Workload = Schemas["Workload"];
+export type Health = Schemas["Health"];
 /** A message of the websocket, told apart by its `type`. */
 type Update = Schemas["Update"];
 
 const client = createClient<paths>();
 
 /** Sends the browser to sign in, then back to this page. */
-export function signIn(): void {
+function signIn(): void {
   const back = location.pathname + location.search;
   location.assign(`/auth/login?return=${encodeURIComponent(back)}`);
 }

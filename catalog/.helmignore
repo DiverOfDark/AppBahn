@@ -1,0 +1,4 @@
+# What the packaged chart leaves out: each template's examples and their
+# snapshots, and the docs of this directory.
+examples/
+README.md

@@ -1,0 +1,21 @@
+{{- /* Every template and every contract, as they are, unless the values
+turn it off: Helm does not expand what .Files.Get returns, so a template's
+own CEL stays intact. A template is named by its directory, a contract by
+its file without .yaml. The volume template, which reads the values, is a
+template of the chart of its own, volume.yaml. */ -}}
+{{- range $path, $_ := .Files.Glob "*/template.yaml" }}
+{{- if include "appbahn-templates.on" (list $.Values.templates (dir $path)) }}
+---
+{{ $.Files.Get $path }}
+{{- end }}
+{{- end }}
+{{- range $path, $_ := .Files.Glob "contracts/*.yaml" }}
+{{- if include "appbahn-templates.on" (list $.Values.contracts (base $path | trimSuffix ".yaml")) }}
+---
+{{ $.Files.Get $path }}
+{{- end }}
+{{- end }}
+{{- range .Values.additionalObjects }}
+---
+{{ toYaml . }}
+{{- end }}

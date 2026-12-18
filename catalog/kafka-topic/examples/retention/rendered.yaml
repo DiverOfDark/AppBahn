@@ -1,0 +1,22 @@
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  annotations:
+    appbahn.cloud/manifest: topic
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: kafka-topic
+    strimzi.io/cluster: payments-cluster
+  name: payments
+  namespace: kafka-topic-retention
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: KafkaTopic
+    name: payments
+spec:
+  config:
+    retention.ms: 2592000000
+  partitions: 12

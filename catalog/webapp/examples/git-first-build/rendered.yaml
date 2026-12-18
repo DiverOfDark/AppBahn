@@ -1,0 +1,171 @@
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  annotations:
+    appbahn.cloud/manifest: envSecret
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: webapp
+  name: shop-webapp-env
+  namespace: webapp-git-first-build
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: shop
+stringData: {}
+type: Opaque
+---
+apiVersion: gitimage.dev/v1alpha1
+kind: GitImage
+metadata:
+  annotations:
+    appbahn.cloud/key: git
+    appbahn.cloud/manifest: gitImage
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: webapp
+  name: shop
+  namespace: webapp-git-first-build
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: shop
+spec:
+  build:
+    context: services/shop
+  ref: release
+  url: http://gitea.git.svc:3000/e2e/monorepo.git
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    appbahn.cloud/manifest: app
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    app.kubernetes.io/name: shop
+    appbahn.cloud/template: webapp
+  name: shop
+  namespace: webapp-git-first-build
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: shop
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: shop
+  strategy:
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 25%
+    type: RollingUpdate
+  template:
+    metadata:
+      annotations:
+        appbahn.cloud/env-hash: 44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a
+        gitimage.dev/image.app: shop
+      labels:
+        app.kubernetes.io/name: shop
+    spec:
+      containers:
+      - env:
+        - name: SERVICE_BINDING_ROOT
+          value: /bindings
+        envFrom:
+        - secretRef:
+            name: shop-webapp-env
+        image: placeholder
+        livenessProbe:
+          failureThreshold: 3
+          periodSeconds: 10
+          tcpSocket:
+            port: http
+        name: app
+        ports:
+        - containerPort: 8080
+          name: http
+        readinessProbe:
+          periodSeconds: 5
+          tcpSocket:
+            port: http
+        resources:
+          limits:
+            memory: 256Mi
+          requests:
+            cpu: 100m
+            memory: 256Mi
+        startupProbe:
+          failureThreshold: 30
+          periodSeconds: 2
+          tcpSocket:
+            port: http
+        volumeMounts: []
+      enableServiceLinks: false
+      volumes: []
+---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    appbahn.cloud/manifest: service
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: webapp
+  name: shop
+  namespace: webapp-git-first-build
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: shop
+spec:
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+  selector:
+    app.kubernetes.io/name: shop
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  annotations:
+    appbahn.cloud/manifest: ingress
+    cert-manager.io/cluster-issuer: apps
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: webapp
+  name: shop
+  namespace: webapp-git-first-build
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: shop
+spec:
+  rules:
+  - host: shop.webapp-git-first-build.apps.localhost
+    http:
+      paths:
+      - backend:
+          service:
+            name: shop
+            port:
+              name: http
+        path: /
+        pathType: Prefix
+  tls:
+  - hosts:
+    - shop.webapp-git-first-build.apps.localhost
+    secretName: shop-tls

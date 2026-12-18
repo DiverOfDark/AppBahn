@@ -1,0 +1,82 @@
+---
+apiVersion: seaweed.seaweedfs.com/v1
+kind: S3Identity
+metadata:
+  annotations:
+    appbahn.cloud/manifest: identity
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: bucket-seaweedfs
+  name: archive
+  namespace: bucket-seaweedfs-quota
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: BucketSeaweedFS
+    name: archive
+spec:
+  name: bucket-seaweedfs-quota-archive-1c247904
+  seaweedRef:
+    name: seaweedfs
+    namespace: seaweedfs
+---
+apiVersion: seaweed.seaweedfs.com/v1
+kind: S3Credentials
+metadata:
+  annotations:
+    appbahn.cloud/manifest: credentials
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: bucket-seaweedfs
+  name: archive
+  namespace: bucket-seaweedfs-quota
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: BucketSeaweedFS
+    name: archive
+spec:
+  identityRef:
+    name: archive
+  seaweedRef:
+    name: seaweedfs
+    namespace: seaweedfs
+  secretRef:
+    accessKeyField: accessKeyId
+    name: archive-seaweedfs-key
+    secretKeyField: secretAccessKey
+---
+apiVersion: seaweed.seaweedfs.com/v1
+kind: Bucket
+metadata:
+  annotations:
+    appbahn.cloud/manifest: bucket
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: bucket-seaweedfs
+  name: archive
+  namespace: bucket-seaweedfs-quota
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: BucketSeaweedFS
+    name: archive
+spec:
+  access:
+  - actions:
+    - Read
+    - Write
+    - List
+    user: bucket-seaweedfs-quota-archive-1c247904
+  adoptExisting: true
+  name: bucket-seaweedfs-quota-archive-1c247904
+  quota:
+    enforce: true
+    size: 100Gi
+  reclaimPolicy: Retain
+  seaweedRef:
+    name: seaweedfs
+    namespace: seaweedfs

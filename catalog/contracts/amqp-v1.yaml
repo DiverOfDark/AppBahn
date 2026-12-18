@@ -1,0 +1,17 @@
+# A message broker that speaks AMQP 0-9-1, such as RabbitMQ, and the
+# credentials of a user on its default virtual host. `uri` connects on its
+# own.
+apiVersion: appbahn.cloud/v1alpha1
+kind: Contract
+metadata:
+  name: amqp-v1
+spec:
+  description: A message broker that speaks AMQP 0-9-1, and the credentials of a user on its default virtual host.
+  keys:
+    - name: host
+    - name: port
+    - name: username
+    - name: password
+      secret: true
+    - name: uri
+      secret: true

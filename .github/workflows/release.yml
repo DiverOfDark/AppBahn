@@ -13,7 +13,9 @@
 # - the Helm chart appbahn, pinning that image by digest, pushed to GHCR
 #   as an OCI artifact and signed, and the plain manifests it renders to,
 #   attached to the release: appbahn.yaml, the controller, and
-#   appbahn-ui.yaml, the UI.
+#   appbahn-ui.yaml, the UI;
+# - the chart appbahn-templates, every curated template and contract of
+#   catalog/ at the release's version, pushed to GHCR and signed.
 #
 # GHCR makes a new package private: make each one public once, after the
 # first release.
@@ -50,7 +52,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: package.json
       # The binary embeds the web app.
@@ -127,7 +129,7 @@ jobs:
           cosign-release: v3.1.6
       - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
         with:
-          version: v0.76.2
+          version: v0.77.0
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v4.3.2
@@ -217,12 +219,19 @@ jobs:
           printf '%s' "$GITHUB_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           chart=deploy/charts/appbahn
           DIGEST=$(crane digest "$REGISTRY/appbahn:$version") yq -i ".image.digest = strenv(DIGEST)" "$chart/values.yaml"
+          # The catalog it depends on, at the same version, packed in.
+          helm dependency update "$chart"
           helm lint --strict "$chart"
           helm lint --strict "$chart" --set ui.enabled=true
+          helm lint --strict "$chart" --set catalog.enabled=true
           mkdir charts
           helm package "$chart" --destination charts
           helm push "charts/appbahn-$version.tgz" "oci://$REGISTRY/charts"
           cosign sign --yes "$REGISTRY/charts/appbahn@$(crane digest "$REGISTRY/charts/appbahn:$version")"
+          # The curated templates and contracts, as one chart at this version.
+          helm package catalog --version "$version" --destination charts
+          helm push "charts/appbahn-templates-$version.tgz" "oci://$REGISTRY/charts"
+          cosign sign --yes "$REGISTRY/charts/appbahn-templates@$(crane digest "$REGISTRY/charts/appbahn-templates:$version")"
           helm template appbahn "$chart" --namespace appbahn-system > appbahn.yaml
           helm template appbahn "$chart" --namespace appbahn-system \
             --set controller.enabled=false --set ui.enabled=true > appbahn-ui.yaml

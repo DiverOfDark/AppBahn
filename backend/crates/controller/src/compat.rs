@@ -13,6 +13,12 @@ pub fn breaking(old: &Value, new: &Value, path: &str) -> Option<String> {
     if get(old, "type") != get(new, "type") {
         return Some(format!("{path} changes its type"));
     }
+    // A secret parameter's value is in the instance's parameters Secret, a
+    // plain one's in its spec.
+    let secret = appbahn_template::parameters::SECRET_KEYWORD;
+    if get(old, secret) != get(new, secret) {
+        return Some(format!("{path} changes {secret}"));
+    }
     for flag in [
         "x-kubernetes-int-or-string",
         "x-kubernetes-preserve-unknown-fields",
@@ -177,6 +183,10 @@ mod tests {
             (
                 json!({"size": {"type": "string", "enum": ["small", "large"]}, "replicas": {"type": "integer", "maximum": 5}, "tags": {"type": "array", "items": {"type": "integer"}}}),
                 "parameters.tags.items changes its type",
+            ),
+            (
+                json!({"size": {"type": "string", "enum": ["small", "large"], "x-appbahn-secret": true}, "replicas": {"type": "integer", "maximum": 5}, "tags": {"type": "array", "items": {"type": "string"}}}),
+                "parameters.size changes x-appbahn-secret",
             ),
         ];
         for (props, expected) in cases {

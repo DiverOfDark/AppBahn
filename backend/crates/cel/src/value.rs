@@ -280,8 +280,10 @@ impl Value {
             (Type::Object(o), Json::Object(entries)) => {
                 let mut fields = BTreeMap::new();
                 for (k, j) in entries {
-                    if let Some(t) = o.field(k) {
-                        fields.insert(k.clone(), Value::from_json(t, j)?);
+                    if let Some(name) = crate::types::field_name(k)
+                        && let Some(t) = o.field(&name)
+                    {
+                        fields.insert(name, Value::from_json(t, j)?);
                     }
                 }
                 Value::Object(ObjectValue::new(o.clone(), fields))
@@ -333,7 +335,7 @@ impl Value {
             Value::Object(o) => Json::Object(
                 o.fields
                     .iter()
-                    .map(|(k, v)| Ok((k.clone(), v.to_json()?)))
+                    .map(|(k, v)| Ok((crate::types::property_name(k).to_owned(), v.to_json()?)))
                     .collect::<Result<_, ValueError>>()?,
             ),
             Value::Opaque(o) if o.type_name == crate::library::FORMAT => {

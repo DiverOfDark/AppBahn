@@ -1,0 +1,22 @@
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  annotations:
+    appbahn.cloud/manifest: topic
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: kafka-topic
+    strimzi.io/cluster: events
+  name: orders
+  namespace: kafka-topic-default
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: KafkaTopic
+    name: orders
+spec:
+  config:
+    retention.ms: 604800000
+  partitions: 1

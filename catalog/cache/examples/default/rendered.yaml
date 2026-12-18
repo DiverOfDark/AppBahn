@@ -1,0 +1,62 @@
+---
+apiVersion: v1
+data:
+  password: eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHg=
+kind: Secret
+metadata:
+  annotations:
+    appbahn.cloud/manifest: password
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: cache
+  name: sessions-cache-password
+  namespace: cache-default
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: Cache
+    name: sessions
+---
+apiVersion: valkey.io/v1alpha1
+kind: ValkeyCluster
+metadata:
+  annotations:
+    appbahn.cloud/manifest: valkey
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: cache
+  name: sessions
+  namespace: cache-default
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: Cache
+    name: sessions
+spec:
+  acl:
+    users:
+    - name: default
+      password:
+        secret:
+          keys:
+          - password
+          name: sessions-cache-password
+      permissions: ~* &* +@all
+  config:
+    appendonly: "no"
+    maxmemory: 192mb
+    maxmemory-policy: allkeys-lru
+  exporter:
+    enabled: false
+  image: >-
+    valkey/valkey:9.0.9@sha256:576f01afef3e5fa0110d73dfc24b33369a16c74c16d5f31846c71fc345355d9d
+  replicasPerShard: 0
+  resources:
+    limits:
+      memory: 256Mi
+    requests:
+      cpu: 100m
+      memory: 256Mi
+  shards: 1

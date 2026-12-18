@@ -1,0 +1,19 @@
+# A WebApp GitImage builds from its repository, with its database: it runs
+# the image GitImage last rolled it out to, of the branch main. The
+# repository is on a Git server in the cluster.
+apiVersion: templates.appbahn.cloud/v1
+kind: WebApp
+metadata:
+  name: shop
+  namespace: webapp-git
+spec:
+  source:
+    git:
+      url: http://gitea.git.svc:3000/e2e/shop.git
+  env:
+    DATABASE_URL: ${{ deps.db.uri }}
+  dependencies:
+    db:
+      ref:
+        kind: Postgres
+        name: orders-db

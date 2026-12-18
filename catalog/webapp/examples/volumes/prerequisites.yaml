@@ -1,0 +1,13 @@
+# What the example needs in its namespace first: the volumes it mounts.
+apiVersion: templates.appbahn.cloud/v1
+kind: Volume
+metadata:
+  name: uploads
+spec: {}
+---
+apiVersion: templates.appbahn.cloud/v1
+kind: Volume
+metadata:
+  name: media
+spec:
+  accessMode: ReadWriteMany

@@ -1,0 +1,11 @@
+# An Apache Kafka cluster: the address its clients bootstrap from, over TLS,
+# and the CA certificate that signs its brokers' certificates.
+apiVersion: appbahn.cloud/v1alpha1
+kind: Contract
+metadata:
+  name: kafka-v1
+spec:
+  description: An Apache Kafka cluster, the address its clients bootstrap from over TLS, and the CA certificate of its brokers.
+  keys:
+    - name: bootstrap
+    - name: ca.crt

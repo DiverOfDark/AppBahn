@@ -1,0 +1,9 @@
+# A medium Cache that keeps its data on a volume.
+apiVersion: templates.appbahn.cloud/v1
+kind: Cache
+metadata:
+  name: carts
+  namespace: cache-persistent
+spec:
+  size: medium
+  persistence: true

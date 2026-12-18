@@ -1,0 +1,7 @@
+# A Kafka with every parameter at its default.
+apiVersion: templates.appbahn.cloud/v1
+kind: Kafka
+metadata:
+  name: events
+  namespace: kafka-default
+spec: {}

@@ -1,0 +1,13 @@
+# A topic of an Apache Kafka cluster: the topic's name, the address its
+# clients bootstrap from, over TLS, and the CA certificate that signs the
+# brokers' certificates.
+apiVersion: appbahn.cloud/v1alpha1
+kind: Contract
+metadata:
+  name: kafka-topic-v1
+spec:
+  description: A topic of an Apache Kafka cluster, the address its clients bootstrap from over TLS, and the CA certificate of its brokers.
+  keys:
+    - name: bootstrap
+    - name: topic
+    - name: ca.crt

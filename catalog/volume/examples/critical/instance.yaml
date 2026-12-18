@@ -1,0 +1,12 @@
+# A shared volume of 20Gi on the critical tier, which every app that mounts
+# it uses at once. With the chart's default tiers, its claim names no
+# StorageClass, so it gets the cluster's default.
+apiVersion: templates.appbahn.cloud/v1
+kind: Volume
+metadata:
+  name: media
+  namespace: volume-critical
+spec:
+  size: 20Gi
+  tier: critical
+  accessMode: ReadWriteMany

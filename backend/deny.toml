@@ -13,6 +13,9 @@ version = 2
 # and cannot see which crates crates.io has yanked; a yanked crate still
 # fails `cargo update`.
 yanked = "allow"
+# Every crate in the graph, the transitive ones too, as cargo-deny did before
+# it narrowed the default to the workspace's own dependencies.
+unmaintained = "all"
 
 [licenses]
 version = 2
@@ -24,6 +27,8 @@ allow = [
   "CDLA-Permissive-2.0",
   # foldhash, the hasher of hashbrown in the Kubernetes controller runtime.
   "Zlib",
+  # zstd-sys: the zstd library, with which the results cache packs entries.
+  "BSD-2-Clause",
 ]
 confidence-threshold = 0.9
 # The allow list is the licence policy, not an inventory of current dependencies.
@@ -40,12 +45,21 @@ wildcards = "deny"
 allow-wildcard-paths = true
 skip = [
   { crate = "base64@0.22.1", reason = "k8s-openapi 0.29 uses base64 0.22; kube-client 5.2 and serde-saphyr use 0.23" },
+  { crate = "darling@0.20.11", reason = "the ci tool's registry client, oci-client, uses oci-spec, whose derive_builder uses darling 0.20; kube-runtime uses 0.24" },
+  { crate = "darling_core@0.20.11", reason = "darling 0.20's core, next to darling 0.24's" },
+  { crate = "darling_macro@0.20.11", reason = "darling 0.20's macro, next to darling 0.24's" },
   { crate = "getrandom@0.2.17", reason = "ring 0.17 uses getrandom 0.2; kube-runtime's ahash uses 0.4" },
   { crate = "getrandom@0.3.4", reason = "the UI's websocket library, tungstenite, uses rand 0.9, which uses getrandom 0.3" },
   { crate = "hashbrown@0.16.1", reason = "kube-runtime 5.2 uses hashbrown 0.16; indexmap 2.14, which the UI's OpenAPI library utoipa uses, uses 0.17" },
   { crate = "jiff@0.2.46", reason = "k8s-openapi 0.29 uses jiff 0.2; the CEL engine uses jiff 1" },
   { crate = "jiff-core@0.1.8", reason = "jiff 0.2's core, next to jiff 1's" },
   { crate = "syn@2.0.119", reason = "most proc macros use syn 2; kube-runtime's darling and educe use syn 3" },
+  { crate = "tower-http@0.6.11", reason = "the ci tool's registry client, oci-client, uses reqwest 0.13, which uses tower-http 0.6; the UI uses 0.7" },
+]
+# sha2 0.11 and the digest, block-buffer, crypto-common and cpufeatures it
+# uses, beside their older versions.
+skip-tree = [
+  { crate = "sha2@0.11.3", reason = "oci-client uses sha2 0.11; the template crate uses 0.10, and axum's and tungstenite's sha1 keep digest 0.10" },
 ]
 
 [sources]

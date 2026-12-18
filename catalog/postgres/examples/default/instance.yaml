@@ -3,5 +3,5 @@ apiVersion: templates.appbahn.cloud/v1
 kind: Postgres
 metadata:
   name: orders-db
-  namespace: shop
+  namespace: postgres-default
 spec: {}

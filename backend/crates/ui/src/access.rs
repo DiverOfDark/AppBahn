@@ -146,15 +146,13 @@ type Key = (User, Question);
 /// a person.
 pub struct Reviews<R> {
     reviewer: R,
-    ttl: Duration,
     entries: Mutex<HashMap<Key, Arc<Entry>>>,
 }
 
 impl<R: Reviewer> Reviews<R> {
-    pub fn new(reviewer: R, ttl: Duration) -> Reviews<R> {
+    pub fn new(reviewer: R) -> Reviews<R> {
         Reviews {
             reviewer,
-            ttl,
             entries: Mutex::new(HashMap::new()),
         }
     }
@@ -167,9 +165,9 @@ impl<R: Reviewer> Reviews<R> {
             let now = Instant::now();
             let key = (user.clone(), question.clone());
             match entries.get(&key) {
-                Some(e) if now.duration_since(e.made) < self.ttl => e.clone(),
+                Some(e) if now.duration_since(e.made) < TTL => e.clone(),
                 _ => {
-                    entries.retain(|_, e| now.duration_since(e.made) < self.ttl);
+                    entries.retain(|_, e| now.duration_since(e.made) < TTL);
                     let fresh = Arc::new(Entry {
                         made: now,
                         answer: OnceCell::new(),
@@ -223,7 +221,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn one_review_per_person_and_question_a_minute() {
         let counting = Arc::new(Counting::default());
-        let reviews = Reviews::new(counting.clone(), TTL);
+        let reviews = Reviews::new(counting.clone());
         let alice = user("alice");
 
         let question = list_templates();

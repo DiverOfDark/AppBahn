@@ -1,0 +1,16 @@
+# A new Postgres that restores the latest backup of `orders-db` from the
+# bucket `backups`, and backs up there under its own name.
+apiVersion: templates.appbahn.cloud/v1
+kind: Postgres
+metadata:
+  name: orders-db-restored
+  namespace: postgres-restore
+spec:
+  adopt:
+    backup:
+      instance: orders-db
+  dependencies:
+    backup:
+      ref:
+        kind: BucketGarage
+        name: backups

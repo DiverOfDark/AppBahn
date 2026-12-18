@@ -11,6 +11,8 @@
 //! 3. Bind values, from JSON with [`Value::from_json`], and evaluate. An
 //!    evaluation is deterministic and bounded: the same bindings give the
 //!    same value, and an expression stops at [`DEFAULT_WORK_BUDGET`] steps.
+//!    Only a random function ([`Env::with_random`]) draws something else
+//!    each time, from the source its evaluation is given.
 //!
 //! ```
 //! use appbahn_cel::{Bindings, Env, Type, Value};
@@ -51,7 +53,8 @@ mod types;
 mod value;
 
 pub use env::{
-    Bindings, DEFAULT_WORK_BUDGET, Env, MAX_EXPRESSION_LENGTH, MAX_NESTING, Program, free_variables,
+    Bindings, DEFAULT_WORK_BUDGET, Env, Function, MAX_EXPRESSION_LENGTH, MAX_NESTING,
+    MAX_RANDOM_LENGTH, Program, Random, free_variables,
 };
 pub use error::{CompileError, EnvError, EvalError, Issue, ValueError};
 pub use types::{ObjectType, Type, crd_schema};

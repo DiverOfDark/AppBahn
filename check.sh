@@ -10,7 +10,15 @@ cd "$(dirname "$0")"
   cargo fmt --all --check
   cargo clippy --locked --all-targets -- -D warnings
   cargo test --locked
+  cargo build --locked --bin appbahn
 )
+
+# The curated templates and contracts, as the catalog's chart renders them:
+# every one lints.
+catalog=$(mktemp)
+helm template appbahn-templates catalog > "$catalog"
+backend/target/debug/appbahn lint "$catalog"
+rm -f "$catalog"
 
 pnpm exec prettier --check frontend packages/design
 pnpm exec eslint --max-warnings 0 frontend packages/design

@@ -1,0 +1,6 @@
+# What the example needs in its namespace first: the bucket it backs up to.
+apiVersion: templates.appbahn.cloud/v1
+kind: BucketGarage
+metadata:
+  name: backups
+spec: {}

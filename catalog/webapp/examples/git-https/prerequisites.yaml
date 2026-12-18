@@ -1,0 +1,10 @@
+# What the example needs in its namespace first: the app's parameters
+# Secret, labelled for AppBahn to read, with an access token, made up.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: shop-webapp-parameters
+  labels:
+    appbahn.cloud/parameters: "true"
+stringData:
+  source.git.password: example-access-token

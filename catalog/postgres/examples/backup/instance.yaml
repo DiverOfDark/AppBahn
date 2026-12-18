@@ -1,0 +1,16 @@
+# A Postgres with two servers that backs up to the bucket `backups` at 01:00
+# every day and keeps its backups for two weeks.
+apiVersion: templates.appbahn.cloud/v1
+kind: Postgres
+metadata:
+  name: orders-db
+  namespace: postgres-backup
+spec:
+  instances: 2
+  backupSchedule: "0 0 1 * * *"
+  backupRetention: 14d
+  dependencies:
+    backup:
+      ref:
+        kind: BucketGarage
+        name: backups
