@@ -23,7 +23,7 @@ use appbahn_api::{ANY_SLOT, Slot};
 use appbahn_cel::{ObjectType, Type};
 use serde_json::{Map, Value, json};
 
-use crate::secrets::Read;
+use appbahn_cel::Read;
 
 /// The variable expressions read the slots from.
 pub const DEPS: &str = "deps";

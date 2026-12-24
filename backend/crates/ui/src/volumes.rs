@@ -154,11 +154,13 @@ mod tests {
             "status": {"phase": phase, "capacity": {"storage": "1Gi"}},
         }))
         .expect("a claim");
-        Node {
-            shape: KINDS.iter().find(|s| s.kind == "PersistentVolumeClaim"),
-            kind: "PersistentVolumeClaim".to_owned(),
-            object: Arc::new(object),
-        }
+        Node::shaped(
+            KINDS
+                .iter()
+                .find(|s| s.kind == "PersistentVolumeClaim")
+                .expect("the claims' shape"),
+            Arc::new(object),
+        )
     }
 
     fn rendered(api_version: &str, kind: &str, name: &str) -> RenderedObject {

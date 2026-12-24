@@ -33,8 +33,13 @@
     cursor: pointer;
   }
 
-  .icon-button:hover {
+  .icon-button:hover:not(:disabled) {
     background: var(--bg-raised);
     color: var(--text-primary);
+  }
+
+  .icon-button:disabled {
+    color: var(--text-tertiary);
+    cursor: not-allowed;
   }
 </style>

@@ -278,6 +278,53 @@ impl Env {
         self.program(expr, &ast, Type::Dyn)
     }
 
+    /// The name of every function and method an expression may call, but not
+    /// the operators', nor the macros'.
+    #[cfg(test)]
+    pub(crate) fn callables(&self) -> Vec<&str> {
+        self.core
+            .functions()
+            .keys()
+            .map(String::as_str)
+            .filter(|name| is_callable(name))
+            .collect()
+    }
+
+    /// The functions an expression may call by name, not on a value: each
+    /// with how its overloads are called.
+    pub(crate) fn functions(&self) -> Vec<Callable> {
+        self.core
+            .standalone_functions()
+            .into_iter()
+            .filter(|name| is_callable(name))
+            .filter_map(|name| {
+                let overloads = &self.core.functions().get(name)?.overloads;
+                Some(Callable::new(
+                    name,
+                    overloads.iter().filter(|o| !o.is_member),
+                ))
+            })
+            .collect()
+    }
+
+    /// The methods of the value of `expr`, each with how it is called, and
+    /// whether that value is a list or a map, whose items macros go over;
+    /// `None` for an expression that does not compile.
+    pub(crate) fn methods(&self, expr: &str) -> Option<(Vec<Callable>, bool)> {
+        self.check_length(expr).ok()?;
+        let ast = self.core.compile(expr).ok()?;
+        let receiver = ast.result_type()?;
+        let methods = self
+            .core
+            .methods_for_type(receiver)
+            .into_iter()
+            .filter(|(name, _)| is_callable(name))
+            .map(|(name, overload)| Callable::new(name, [overload]))
+            .collect();
+        let items = matches!(receiver, CelType::List(_) | CelType::Map(..));
+        Some((methods, items))
+    }
+
     fn check_length(&self, expr: &str) -> Result<(), CompileError> {
         let length = expr.chars().count();
         if length > MAX_EXPRESSION_LENGTH {
@@ -314,6 +361,42 @@ impl fmt::Debug for Env {
             .field("variables", &self.variables)
             .finish_non_exhaustive()
     }
+}
+
+/// A function or method an expression may call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Callable {
+    pub(crate) name: String,
+    /// How it is called: its arguments and its result, such as
+    /// `(string) → bool`, of its first overload.
+    pub(crate) signature: String,
+    /// Whether some overload takes an argument.
+    pub(crate) takes: bool,
+}
+
+impl Callable {
+    fn new<'a>(name: &str, overloads: impl IntoIterator<Item = &'a OverloadDecl>) -> Callable {
+        let mut overloads = overloads.into_iter();
+        let signature = |o: &OverloadDecl| {
+            let args: Vec<_> = o.arg_types().iter().map(CelType::display_name).collect();
+            format!("({}) → {}", args.join(", "), o.result.display_name())
+        };
+        let first = overloads.next();
+        Callable {
+            name: name.to_owned(),
+            signature: first.map(signature).unwrap_or_default(),
+            takes: first
+                .into_iter()
+                .chain(overloads)
+                .any(|o| !o.arg_types().is_empty()),
+        }
+    }
+}
+
+/// Whether `name` is a function's an expression calls by it, not an
+/// operator's.
+fn is_callable(name: &str) -> bool {
+    is_identifier(name) && !name.starts_with('_')
 }
 
 /// A compiled expression, ready to evaluate any number of times, from any

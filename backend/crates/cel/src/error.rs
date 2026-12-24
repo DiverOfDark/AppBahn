@@ -45,6 +45,11 @@ impl Issue {
     pub fn message(&self) -> &str {
         &self.message
     }
+
+    /// Where the fault is, in bytes of the expression.
+    pub fn span(&self) -> Range<usize> {
+        self.span.clone()
+    }
 }
 
 impl fmt::Display for CompileError {

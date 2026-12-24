@@ -19,25 +19,16 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use appbahn_cel::expansion::{self, ESCAPED, FaultKind, OPEN, Outputs, Piece, pieces};
 use appbahn_cel::{Bindings, Env, EnvError, Function, Type, Value as Cel};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-
-use crate::check::roots;
-use crate::secrets;
-use crate::slots::DEPS;
 
 /// The function that expands a map's values.
 pub const EXPAND_FUNCTION: &str = "expand";
 
 /// The function that gives a value's digest.
 pub const DIGEST_FUNCTION: &str = "digest";
-
-/// Opens an expression in a value `expand` takes.
-const OPEN: &str = "${{";
-
-/// Writes a literal [`OPEN`].
-const ESCAPED: &str = "$${{";
 
 /// `env` with `expand` and `digest`.
 pub(crate) fn with_functions(env: Env) -> Result<Env, EnvError> {
@@ -172,83 +163,36 @@ enum Fault {
     Failed(String),
 }
 
-/// One part of a value: text as it is, or an expression.
-#[derive(Debug, PartialEq, Eq)]
-enum Part<'a> {
-    Text(String),
-    Expr(&'a str),
-}
-
-/// The parts of `text`: its expressions, each the inside of `${{ … }}`,
-/// and the text around them, with each `$${{` written as `${{`.
-fn parts(text: &str) -> Result<Vec<Part<'_>>, String> {
-    let mut out = Vec::new();
-    let mut plain = String::new();
-    let mut rest = text;
-    loop {
-        let open = rest.find(OPEN);
-        let escaped = rest.find(ESCAPED);
-        match (open, escaped) {
-            (_, Some(e)) if open.is_none_or(|o| e < o) => {
-                plain.push_str(&rest[..e]);
-                plain.push_str(OPEN);
-                rest = &rest[e + ESCAPED.len()..];
+/// Why the expression `shown` does not expand: its first fault, with every
+/// reason it does not compile.
+fn failed(shown: &str, faults: Vec<expansion::Fault>) -> Fault {
+    let mut invalid = Vec::new();
+    for fault in faults {
+        return match fault.kind {
+            FaultKind::Unknown(resource) => Fault::Waiting(resource),
+            FaultKind::Name(name) => Fault::Failed(format!(
+                "{shown} reads {name:?}; an expression here reads only the outputs of the resources in spec.dependencies, as deps.<name>.<key>"
+            )),
+            FaultKind::Resource(resource) => Fault::Failed(format!(
+                "{shown} reads the resource {resource:?}, which spec.dependencies does not list"
+            )),
+            FaultKind::Output { resource, key } => Fault::Failed(format!(
+                "{shown} reads the output {key:?} of the resource {resource:?}, which it does not have"
+            )),
+            FaultKind::NotText => Fault::Failed(format!("{shown} gives a list or a map, not text")),
+            FaultKind::Failed => Fault::Failed(format!(
+                "{shown} failed; the error is not shown because the expression reads outputs, which may be secret"
+            )),
+            FaultKind::Empty | FaultKind::Unclosed => Fault::Failed(format!(
+                "{OPEN} }}}} holds no expression; for a literal {OPEN}, write {ESCAPED}"
+            )),
+            FaultKind::Invalid(message) => {
+                invalid.push(message);
+                continue;
             }
-            (Some(o), _) => {
-                plain.push_str(&rest[..o]);
-                let body = &rest[o + OPEN.len()..];
-                let end = close(body).ok_or_else(|| {
-                    format!(
-                        "{OPEN} at {} has no closing }}}}; for a literal {OPEN}, write {ESCAPED}",
-                        text.len() - rest.len() + o
-                    )
-                })?;
-                if !plain.is_empty() {
-                    out.push(Part::Text(std::mem::take(&mut plain)));
-                }
-                let expr = &body[..end];
-                if expr.trim().is_empty() {
-                    return Err(format!(
-                        "{OPEN} }}}} holds no expression; for a literal {OPEN}, write {ESCAPED}"
-                    ));
-                }
-                out.push(Part::Expr(expr));
-                rest = &body[end + 2..];
-            }
-            _ => {
-                plain.push_str(rest);
-                break;
-            }
-        }
+        };
     }
-    if !plain.is_empty() {
-        out.push(Part::Text(plain));
-    }
-    Ok(out)
-}
-
-/// Where the expression starting `body` ends: the `}}` outside quotes and
-/// outside any braces it opens.
-fn close(body: &str) -> Option<usize> {
-    let bytes = body.as_bytes();
-    let mut depth = 0usize;
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            q @ (b'\'' | b'"') => {
-                i += 1;
-                while i < bytes.len() && bytes[i] != q {
-                    i += if bytes[i] == b'\\' { 2 } else { 1 };
-                }
-            }
-            b'{' => depth += 1,
-            b'}' if depth > 0 => depth -= 1,
-            b'}' if bytes.get(i + 1) == Some(&b'}') => return Some(i),
-            _ => {}
-        }
-        i += 1;
-    }
-    None
+    Fault::Failed(format!("{shown}: {}", invalid.join("; ")))
 }
 
 /// `text` with each expression replaced by its value, read from `given`.
@@ -257,80 +201,57 @@ fn expand(
     given: &BTreeMap<String, Option<BTreeMap<String, String>>>,
     text: &str,
 ) -> Result<String, Fault> {
-    let parts = parts(text).map_err(Fault::Failed)?;
-    let keys = Type::Map(Box::new(Type::String), Box::new(Type::String));
-    let ty = Type::Map(Box::new(Type::String), Box::new(keys));
+    let resources = given
+        .iter()
+        .map(|(dep, o)| (dep.clone(), o.as_ref().map(|o| o.keys().cloned().collect())))
+        .collect();
+    let outputs: Outputs = given
+        .iter()
+        .filter_map(|(dep, o)| Some((dep.clone(), o.clone()?)))
+        .collect();
     let mut out = String::new();
-    for part in parts {
-        let expr = match part {
-            Part::Text(t) => {
-                out.push_str(&t);
+    for piece in pieces(text) {
+        let expr = match piece {
+            Piece::Plain(span) => {
+                out.push_str(&text[span]);
                 continue;
             }
-            Part::Expr(e) => e,
-        };
-        let shown = format!("{OPEN}{expr}}}}}");
-        let others: Vec<String> = roots(expr).into_iter().filter(|r| r != DEPS).collect();
-        if let Some(other) = others.first() {
-            return Err(Fault::Failed(format!(
-                "{shown} reads {other:?}; an expression here reads only the outputs of the resources in spec.dependencies, as deps.<name>.<key>"
-            )));
-        }
-        for (_, path) in secrets::reads(expr).into_iter().filter(|(r, _)| *r == DEPS) {
-            let Some(dep) = path.first() else { continue };
-            match given.get(dep) {
-                None => {
-                    return Err(Fault::Failed(format!(
-                        "{shown} reads the resource {dep:?}, which spec.dependencies does not list"
-                    )));
-                }
-                Some(None) => return Err(Fault::Waiting(dep.clone())),
-                Some(Some(outputs)) => {
-                    if let Some(key) = path.get(1)
-                        && !outputs.contains_key(key)
-                    {
-                        return Err(Fault::Failed(format!(
-                            "{shown} reads the output {key:?} of the resource {dep:?}, which it does not have"
-                        )));
-                    }
-                }
+            Piece::Escaped(_) => {
+                out.push_str(OPEN);
+                continue;
             }
-        }
-        let outputs: BTreeMap<&String, &BTreeMap<String, String>> = given
-            .iter()
-            .filter_map(|(dep, o)| Some((dep, o.as_ref()?)))
-            .collect();
-        let env =
-            Env::new([(DEPS.to_owned(), ty.clone())]).map_err(|e| Fault::Failed(e.to_string()))?;
-        let program = env.compile(expr).map_err(|e| {
-            let faults: Vec<_> = e.issues().iter().map(|i| i.message().to_owned()).collect();
-            Fault::Failed(format!("{shown}: {}", faults.join("; ")))
-        })?;
-        let deps = Cel::from_json(&ty, &json!(outputs))
-            .map_err(|_| Fault::Failed("the outputs cannot be read".to_owned()))?;
-        let value = program
-            .eval(&Bindings::new().with(DEPS, deps))
-            .map_err(|_| {
-                Fault::Failed(format!(
-                    "{shown} failed; the error is not shown because the expression reads outputs, which may be secret"
-                ))
-            })?;
-        match value.to_json() {
-            Ok(Value::String(s)) => out.push_str(&s),
-            Ok(v @ (Value::Number(_) | Value::Bool(_))) => out.push_str(&v.to_string()),
-            Ok(Value::Null) => {}
-            _ => {
+            Piece::Expression {
+                whole,
+                closed: false,
+                ..
+            } => {
                 return Err(Fault::Failed(format!(
-                    "{shown} gives a list or a map, not text"
+                    "{OPEN} at {} has no closing }}}}; for a literal {OPEN}, write {ESCAPED}",
+                    whole.start
                 )));
             }
-        }
+            Piece::Expression { body, .. } => &text[body],
+        };
+        let shown = format!("{OPEN}{expr}}}}}");
+        let text = expansion::compile(expr, &resources)
+            .and_then(|program| {
+                expansion::text_of(&program, &outputs).map_err(|kind| {
+                    vec![expansion::Fault {
+                        kind,
+                        span: 0..expr.len(),
+                    }]
+                })
+            })
+            .map_err(|faults| failed(&shown, faults))?;
+        out.push_str(&text);
     }
     Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::check::reason;
     use crate::render::Problem;
@@ -420,6 +341,35 @@ mod tests {
             .as_str()
             .expect("a hash")
             .to_owned()
+    }
+
+    #[test]
+    fn a_key_that_is_no_identifier_is_read_with_brackets() {
+        let mut deps = filled("pw");
+        deps["db"]["outputs"]["api-key"] = json!("k1");
+        deps["db"]["outputs"]["CALENDAR_API_KEY"] = json!("k2");
+        assert_eq!(
+            values(
+                json!({
+                    "API_KEY": "${{ deps.db['api-key'] }}",
+                    "CALENDAR": "${{ deps.db.CALENDAR_API_KEY }}",
+                    "CA": "${{ deps.db['ca.crt'] }}",
+                }),
+                &deps
+            ),
+            json!({"API_KEY": "k1", "CALENDAR": "k2", "CA": "ca"})
+        );
+        let missing = rendered(
+            json!({"API_KEY": "${{ deps.db['api-token'] }}"}),
+            &deps,
+            "envSecret",
+        )
+        .expect_err("a key the resource does not have");
+        let message = missing.to_string();
+        assert!(
+            message.contains("API_KEY") && message.contains("api-token"),
+            "{message}"
+        );
     }
 
     #[test]

@@ -1,33 +1,82 @@
 <!--
-  A namespace's instances, of every kind: name, kind, the template version
-  that rendered it, Ready and age. Live: a new instance appears, and goes
-  from Rendered to Ready, without a reload. With a kind and a name in the
-  address, one instance's detail with its conditions.
+  A namespace, followed live over the websocket: its project page, or, with
+  a kind and a name in the address, one instance's view. A new instance's
+  form, and an instance's form to edit it, open in a panel over the page
+  they were opened from: the project page for a new one, the instance's
+  view to edit one. Closing the panel goes back to that page.
 -->
 <script lang="ts">
-  import { Button, EmptyState } from "@appbahn/design";
-  import { watch, type Instances } from "../lib/api";
-  import { age } from "../lib/age";
+  import { EmptyState } from "@appbahn/design";
+  import { watch, type Instances, type Panel } from "../lib/api";
+  import {
+    currentNamespace,
+    learnNamespaces,
+    projectAddress,
+    rememberNamespace,
+  } from "../lib/namespace.svelte";
   import { link, navigate, param } from "../lib/router.svelte";
+  import Create from "./Create.svelte";
+  import FormPanel from "./FormPanel.svelte";
   import InstanceDetail from "./InstanceDetail.svelte";
-  import InstanceState from "./InstanceState.svelte";
+  import Project from "./Project.svelte";
 
-  const namespace = $derived(param("namespace") || "default");
-  const kind = $derived(param("kind"));
-  const name = $derived(param("name"));
+  let { form }: { form?: "create" | "edit" } = $props();
+
+  const namespace = $derived(param("namespace") || currentNamespace());
+  /** The instance edited, found by its template and name, when its form is
+   * open; else the one in the address. */
+  const editing = $derived(form === "edit" ? param("name") : "");
+  const kind = $derived(form ? "" : param("kind"));
+  const name = $derived(form ? editing : param("name"));
 
   let data: Instances | undefined = $state();
-  let picked = $derived(namespace);
+  /** The open instance's tree and events. */
+  let panel: Panel | undefined = $state();
   let now = $state(Date.now());
 
-  $effect(() => {
-    // Follows the namespace in the address; a new one starts afresh.
-    const ns = namespace;
+  $effect.pre(() => {
+    // A new namespace starts afresh.
+    void namespace;
     data = undefined;
+  });
+
+  // The namespace viewed is the one the other screens open next.
+  $effect(() => rememberNamespace(namespace));
+
+  $effect(() => {
+    if (data) learnNamespaces([data.namespace, ...data.namespaces]);
+  });
+
+  /** The instance whose view shows, by its kind's CRD name. */
+  const selected = $derived(
+    data?.instances.find((i) =>
+      editing
+        ? i.template === param("template") && i.name === editing
+        : i.crd === kind && i.name === name,
+    ),
+  );
+  const crd = $derived(editing ? (selected?.crd ?? "") : kind);
+
+  $effect(() => {
+    // Follows the namespace in the address, and the instance open in it.
+    const ns = namespace;
+    const open = crd && name ? { kind: crd, name } : undefined;
+    panel = undefined;
     return watch({
       namespace: ns,
+      instance: open,
       onInstances: (i) => {
         if (i.namespace === ns) data = i;
+      },
+      onPanel: (p) => {
+        if (
+          open &&
+          p.namespace === ns &&
+          p.kind === open.kind &&
+          p.name === open.name
+        ) {
+          panel = p.panel;
+        }
       },
     });
   });
@@ -39,205 +88,74 @@
     return () => clearInterval(timer);
   });
 
-  const selected = $derived(
-    data?.instances.find((i) => i.crd === kind && i.name === name),
+  /** Where closing the form goes: the page it opened over. */
+  const behind = $derived(
+    editing && selected
+      ? `/instances?${new URLSearchParams({ namespace, kind: selected.crd, name: selected.name }).toString()}`
+      : projectAddress(namespace),
   );
 
-  function list(ns: string): string {
-    return `/instances?namespace=${encodeURIComponent(ns)}`;
-  }
-
-  function detail(crd: string, instance: string): string {
-    return `${list(namespace)}&kind=${encodeURIComponent(crd)}&name=${encodeURIComponent(instance)}`;
-  }
-
-  function open(event: SubmitEvent) {
-    event.preventDefault();
-    const ns = picked.trim();
-    if (ns !== "") navigate(list(ns));
-  }
+  const viewing = $derived(!!(kind && name) || !!editing);
 </script>
 
-{#if kind && name}
-  <a class="back" href={list(namespace)} use:link>
-    All instances in {namespace}
-  </a>
+{#if viewing}
+  <nav class="crumbs" aria-label="Breadcrumb">
+    <a href={projectAddress(namespace)} use:link>{namespace}</a>
+    <span aria-hidden="true">/</span>
+    <span aria-current="page" class="mono">{name}</span>
+  </nav>
   {#if !data}
     <p class="text-secondary" aria-live="polite">Loading instance</p>
   {:else if selected}
     <!-- A view of its own per instance: nothing revealed in one shows in
          another. -->
     {#key `${namespace}/${selected.crd}/${selected.name}`}
-      <InstanceDetail instance={selected} {namespace} {now} />
+      <div inert={!!form}>
+        <InstanceDetail
+          instance={selected}
+          instances={data.instances}
+          {namespace}
+          {panel}
+          {now}
+        />
+      </div>
     {/key}
   {:else}
     <EmptyState title="No such instance">
-      There is no {kind} named <code>{name}</code> in {namespace} that your account
-      may read.
+      There is no {kind || "instance"} named <code>{name}</code> in {namespace}
+      that your account may read.
     </EmptyState>
   {/if}
 {:else}
-  <header class="head">
-    <div>
-      <h1>Instances</h1>
-      <p class="text-secondary">
-        {#if data}
-          {data.instances.length}
-          {data.instances.length === 1 ? "instance" : "instances"} in {namespace}
-        {:else}
-          Instances in {namespace}
-        {/if}
-      </p>
-    </div>
-    <form class="picker" onsubmit={open}>
-      <label class="label" for="namespace">Namespace</label>
-      <div class="pick">
-        <input
-          id="namespace"
-          name="namespace"
-          list="namespaces"
-          autocomplete="off"
-          spellcheck="false"
-          bind:value={picked}
-        />
-        <datalist id="namespaces">
-          {#each data?.namespaces ?? [] as ns (ns)}
-            <option value={ns}></option>
-          {/each}
-        </datalist>
-        <Button type="submit">Open</Button>
-      </div>
-    </form>
-  </header>
+  <div inert={!!form}>
+    <Project {namespace} {data} {now} />
+  </div>
+{/if}
 
-  {#if !data}
-    <p class="text-secondary" aria-live="polite">Loading instances</p>
-  {:else if data.instances.length === 0}
-    <EmptyState title="No instances here">
-      {#if data.denied?.length}
-        Your account lacks <code>{data.denied[0]}</code>{data.denied.length > 1
-          ? ` and ${data.denied.length - 1} more`
-          : ""}.
-      {:else}
-        Instances of the catalog's templates in {namespace} show here as soon as they
-        are created.
-      {/if}
-    </EmptyState>
-  {:else}
-    <table>
-      <thead>
-        <tr>
-          <th scope="col">Name</th>
-          <th scope="col">Kind</th>
-          <th scope="col">Version</th>
-          <th scope="col">Ready</th>
-          <th scope="col">Age</th>
-        </tr>
-      </thead>
-      <tbody>
-        {#each data.instances as i (`${i.crd}/${i.name}`)}
-          <tr data-instance={i.name} data-kind={i.kind} data-state={i.state}>
-            <td class="mono name">
-              <a href={detail(i.crd, i.name)} use:link>{i.name}</a>
-            </td>
-            <td class="kind">{i.kind}</td>
-            <td class="mono version">{i.templateVersion || "–"}</td>
-            <td class="state"><InstanceState state={i.state} /></td>
-            <td class="age text-secondary">{age(i.created, now)}</td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
-  {/if}
+{#if form}
+  <FormPanel onclose={() => navigate(behind)}>
+    {#key param("template") + param("namespace") + param("name")}
+      <Create edit={form === "edit"} />
+    {/key}
+  </FormPanel>
 {/if}
 
 <style>
-  .head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: var(--space-2);
-    margin-bottom: var(--space-3);
-  }
-
-  .head > div {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-  }
-
-  .picker {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    min-width: 0;
-  }
-
-  .pick {
+  .crumbs {
     display: flex;
     gap: var(--space-1);
-  }
-
-  input {
-    width: 16em;
-    min-width: 0;
-    padding: 6px var(--space-1);
-    border: 1px solid var(--border-control);
-    border-radius: var(--radius-input);
-    background: var(--bg-base);
-    color: var(--text-primary);
-    font: var(--text-sm) / 1.4 var(--font-mono);
-  }
-
-  .back {
-    display: inline-block;
     margin-bottom: var(--space-2);
     font-size: var(--text-sm);
+    color: var(--text-tertiary);
   }
 
-  td {
-    overflow-wrap: anywhere;
+  .crumbs a {
+    color: var(--text-secondary);
+    text-decoration: none;
   }
 
-  tbody tr:hover {
-    background: var(--bg-surface);
-  }
-
-  .kind {
-    font-weight: 500;
-  }
-
-  @media (max-width: 640px) {
-    .head {
-      align-items: stretch;
-    }
-
-    .picker,
-    .pick,
-    input {
-      width: 100%;
-    }
-
-    thead {
-      display: none;
-    }
-
-    tr {
-      display: grid;
-      grid-template-columns: 1fr auto;
-      gap: 0 var(--space-2);
-      padding: var(--space-1) 0;
-      border-bottom: 1px solid var(--border);
-    }
-
-    td {
-      padding: var(--space-1) 0;
-      border-bottom: none;
-    }
-
-    .name {
-      grid-column: 1 / -1;
-    }
+  .crumbs a:hover {
+    color: var(--accent-text);
+    text-decoration: underline;
   }
 </style>

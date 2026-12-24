@@ -1,0 +1,28 @@
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  annotations:
+    appbahn.cloud/manifest: external
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: remote-secret
+  name: dashboard-remotesecret
+  namespace: remote-secret-default
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: RemoteSecret
+    name: dashboard
+spec:
+  dataFrom:
+  - extract:
+      key: dashboard
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: default
+  target:
+    creationPolicy: Owner
+    name: dashboard-remotesecret

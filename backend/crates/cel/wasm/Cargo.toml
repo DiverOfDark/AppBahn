@@ -1,7 +1,7 @@
 # The engine built for wasm32-unknown-unknown, the target the web console runs.
 [package]
 name = "appbahn-cel-wasm"
-description = "AppBahn's CEL engine as a WebAssembly module that needs no host imports."
+description = "AppBahn's CEL engine as a WebAssembly module, which asks its host only for time zones."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,10 +12,15 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-appbahn-cel = { path = ".." }
+# Without the time zone database: the host knows the zones.
+appbahn-cel = { path = "..", default-features = false }
 serde_json = "1.0.154"
 
 [dev-dependencies]
+# The native engine the module is compared with, with the database, which
+# also answers the module's questions about zones under wasmtime.
+appbahn-cel = { path = "..", features = ["tzdb"] }
+jiff = { version = "1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde-saphyr = { version = "2.2.0", default-features = false, features = ["deserialize"] }
 toml = "1.2.3"

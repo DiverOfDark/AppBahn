@@ -1,0 +1,34 @@
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  annotations:
+    appbahn.cloud/manifest: external
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: remote-secret
+  name: dashboard-remotesecret
+  namespace: remote-secret-properties
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: RemoteSecret
+    name: dashboard
+spec:
+  data:
+  - remoteRef:
+      key: dashboard
+      property: api_key
+    secretKey: CALENDAR_API_KEY
+  - remoteRef:
+      key: dashboard
+      property: ics_urls
+    secretKey: ICS_URLS
+  refreshInterval: 15m
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao-store
+  target:
+    creationPolicy: Owner
+    name: dashboard-remotesecret

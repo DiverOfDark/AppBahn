@@ -19,6 +19,10 @@ spec:
     metadata:
       labels:
         {{- include "appbahn.controller.labels" . | nindent 8 }}
+      {{- with .Values.controller.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     spec:
       serviceAccountName: appbahn-controller
       {{- include "appbahn.pod" (list . .Values.controller) | nindent 6 }}

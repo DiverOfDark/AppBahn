@@ -1,13 +1,24 @@
+{{- /* The bucket-seaweedfs template, with the values of
+.Values.bucketSeaweedfs: the Seaweed cluster its buckets, identities and
+credentials are in, and its outputs' endpoint and region. Values it cannot
+use fail the install. */ -}}
+{{- if include "appbahn-templates.on" (list .Values.templates "bucket-seaweedfs") }}
+{{- $v := .Values.bucketSeaweedfs }}
+{{- include "appbahn-templates.name" (list "bucketSeaweedfs.cluster.name" $v.cluster.name) }}
+{{- include "appbahn-templates.name" (list "bucketSeaweedfs.cluster.namespace" $v.cluster.namespace) }}
+{{- include "appbahn-templates.url" (list "bucketSeaweedfs.endpoint" $v.endpoint) }}
+{{- include "appbahn-templates.region" (list "bucketSeaweedfs.region" $v.region) }}
+---
 # A bucket on SeaweedFS, through the SeaweedFS operator: one `Bucket` per
 # instance, an `S3Identity` that may read, write and list it and nothing
 # else, and `S3Credentials` with that identity's access key, which land in
 # a binding Secret that follows the contract s3/v1.
 #
-# The platform runs the SeaweedFS cluster: a `Seaweed` named `seaweedfs` in
-# the namespace `seaweedfs` with the standalone S3 gateway and its embedded
-# IAM, and a `ResourceReferenceGrant` there that lets the buckets,
-# identities and credentials of the app namespaces use it. A platform that
-# runs SeaweedFS elsewhere changes `seaweedRef` and `endpoint` here.
+# The platform runs the SeaweedFS cluster: the `Seaweed` the chart's value
+# `bucketSeaweedfs.cluster` names, with the standalone S3 gateway, served
+# at `bucketSeaweedfs.endpoint` in the region `bucketSeaweedfs.region`, and
+# its embedded IAM, and a `ResourceReferenceGrant` there that lets the
+# buckets, identities and credentials of the app namespaces use it.
 #
 # SeaweedFS names buckets and IAM users across the whole cluster, so both
 # are named `<namespace>-<instance>`, cut to 54 characters, and the first 8
@@ -41,7 +52,7 @@ spec:
       kind: S3Identity
     - apiVersion: seaweed.seaweedfs.com/v1
       kind: S3Credentials
-  installHint: "Install the SeaweedFS operator and a SeaweedFS cluster named seaweedfs in the namespace seaweedfs: https://appbahn.cloud/docs/reference/buckets/"
+  installHint: "Install the SeaweedFS operator and a SeaweedFS cluster named {{ $v.cluster.name }} in the namespace {{ $v.cluster.namespace }}: https://appbahn.cloud/docs/reference/buckets/"
   deletionPolicies: [Retain, Delete]
   parameters:
     type: object
@@ -60,8 +71,8 @@ spec:
           name: ${resource.metadata.name}
         spec:
           seaweedRef:
-            name: seaweedfs
-            namespace: seaweedfs
+            name: {{ $v.cluster.name | toJson }}
+            namespace: {{ $v.cluster.namespace | toJson }}
           name: >-
             ${(size(resource.metadata.__namespace__ + '-' + resource.metadata.name) > 54
                 ? (resource.metadata.__namespace__ + '-' + resource.metadata.name).substring(0, 54)
@@ -75,8 +86,8 @@ spec:
           name: ${resource.metadata.name}
         spec:
           seaweedRef:
-            name: seaweedfs
-            namespace: seaweedfs
+            name: {{ $v.cluster.name | toJson }}
+            namespace: {{ $v.cluster.namespace | toJson }}
           identityRef:
             name: ${identity.metadata.name}
           secretRef:
@@ -91,8 +102,8 @@ spec:
           name: ${resource.metadata.name}
         spec:
           seaweedRef:
-            name: seaweedfs
-            namespace: seaweedfs
+            name: {{ $v.cluster.name | toJson }}
+            namespace: {{ $v.cluster.namespace | toJson }}
           name: ${identity.spec.name}
           quota:
             size: ${params.quota}
@@ -112,9 +123,22 @@ spec:
   provides:
     - s3/v1
   outputs:
-    endpoint: http://seaweedfs-s3.seaweedfs.svc:8333
-    region: us-east-1
+    endpoint: {{ $v.endpoint | toJson }}
+    region: {{ $v.region | toJson }}
     bucket: ${bucket.spec.name}
     authMode: keys
     accessKeyId: ${secret(resource.metadata.name + '-seaweedfs-key').accessKeyId}
     secretAccessKey: ${secret(resource.metadata.name + '-seaweedfs-key').secretAccessKey}
+  ui:
+    title: Bucket
+    description: S3-compatible object storage on SeaweedFS
+    icon: bucket
+    category: data
+    outputs:
+      endpoint: { label: Endpoint, order: 1, copy: true }
+      region: { label: Region, order: 2 }
+      bucket: { label: Bucket, order: 3, copy: true }
+      authMode: { label: Authentication, order: 4 }
+      accessKeyId: { label: Access key ID, order: 5, masked: true, copy: true }
+      secretAccessKey: { label: Secret access key, order: 6, masked: true, copy: true }
+{{- end }}

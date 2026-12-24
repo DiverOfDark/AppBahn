@@ -136,7 +136,6 @@ kind: Ingress
 metadata:
   annotations:
     appbahn.cloud/manifest: ingress
-    cert-manager.io/cluster-issuer: apps
   labels:
     app.kubernetes.io/managed-by: appbahn
     appbahn.cloud/template: webapp
@@ -163,4 +162,29 @@ spec:
   tls:
   - hosts:
     - storefront.webapp-two-resources.apps.localhost
-    secretName: storefront-tls
+    secretName: storefront-cert
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  annotations:
+    appbahn.cloud/manifest: certificate
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: webapp
+  name: storefront-cert
+  namespace: webapp-two-resources
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: storefront
+spec:
+  dnsNames:
+  - storefront.webapp-two-resources.apps.localhost
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: apps
+  secretName: storefront-cert

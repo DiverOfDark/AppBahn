@@ -169,6 +169,16 @@ spec:
                     `readyWhen` holds: to the instance's status, and to the binding
                     Secret of each contract the template provides.
                   type: object
+                outputsFrom:
+                  description: |-
+                    Outputs the template cannot list, as an external secret store's
+                    keys differ from one instance to the next: one expression, `${…}`,
+                    over what outputs read, giving a map of text, each entry an output,
+                    such as `${secret(store.spec.target.name)}`. Every key it gives is
+                    secret, and counts toward no contract; a key `outputs` also lists,
+                    `type`, `provider`, or one a Secret cannot have stops the outputs.
+                  nullable: true
+                  type: string
                 parameters:
                   description: |-
                     The parameters' OpenAPI v3 schema, an object: it becomes the spec of
@@ -378,11 +388,58 @@ spec:
                     parameter's widget. The parameter schema alone validates.
                   nullable: true
                   properties:
+                    category:
+                      description: What a template's instances are to the people who use them.
+                      enum:
+                        - app
+                        - data
+                        - messaging
+                        - config
+                      nullable: true
+                      type: string
+                    columns:
+                      description: |-
+                        The columns of the instance list, in order, which are also the
+                        printer columns of the generated kind.
+                      items:
+                        description: |-
+                          A column of the instance list and of `kubectl get`: a name, and the
+                          parameter it shows, as `${params.<path>}`.
+                        properties:
+                          name:
+                            description: The column's name, plain text.
+                            type: string
+                          value:
+                            description: "The parameter it shows: one expression, `${params.<path>}`."
+                            type: string
+                        required:
+                          - name
+                          - value
+                        type: object
+                      type: array
+                    description:
+                      description: |-
+                        One sentence on what an instance is, shown where people pick what to
+                        create.
+                      nullable: true
+                      type: string
                     groups:
                       description: The form's groups, in order, each with its parameters.
                       items:
                         description: "A group of the form: a title and the parameters it shows, in order."
                         properties:
+                          collapsed:
+                            description: |-
+                              Whether the group shows folded, opened by a click, for parameters
+                              most people leave as they are. The only section of a form never
+                              folds.
+                            type: boolean
+                          enabledWhen:
+                            description: |-
+                              When the group's parameters may be changed: one CEL expression,
+                              `${…}`, over `params`.
+                            nullable: true
+                            type: string
                           fields:
                             description: The top-level parameters it shows, by name.
                             items:
@@ -391,18 +448,88 @@ spec:
                           title:
                             description: The group's title, plain text.
                             type: string
+                          visibleWhen:
+                            description: |-
+                              When the group shows: one CEL expression, `${…}`, over `params`.
+                              A hidden group's parameters keep their defaults.
+                            nullable: true
+                            type: string
                         required:
                           - title
                         type: object
                       type: array
+                    icon:
+                      description: The icon of a template's instances, from a fixed set.
+                      enum:
+                        - database
+                        - cache
+                        - generic
+                        - app
+                        - cron
+                        - queue
+                        - stream
+                        - bucket
+                        - volume
+                        - secret
+                      nullable: true
+                      type: string
+                    layout:
+                      description: How the form shows its groups, besides one under another.
+                      enum:
+                        - wizard
+                      nullable: true
+                      type: string
+                    outputs:
+                      additionalProperties:
+                        description: |-
+                          How the instance's view shows one output. An output without a hint
+                          shows masked; a secret one always does, until revealed.
+                        properties:
+                          copy:
+                            description: Whether it has a button that copies its value.
+                            type: boolean
+                          label:
+                            description: Its label, plain text, shown beside its key.
+                            nullable: true
+                            type: string
+                          link:
+                            description: Whether a value that is an `http` or `https` URL shows as a link.
+                            type: boolean
+                          masked:
+                            description: Whether its value shows masked until a click; not set, it shows.
+                            nullable: true
+                            type: boolean
+                          order:
+                            description: |-
+                              Its place: outputs show by `order`, then those without one, each by
+                              key.
+                            format: int64
+                            nullable: true
+                            type: integer
+                        type: object
+                      description: How the instance's view shows each output, by its key.
+                      type: object
+                    title:
+                      description: |-
+                        The template's name as people read it, such as `Postgres` or
+                        `Web app`; without it, the generated kind's name.
+                      nullable: true
+                      type: string
                     widgets:
                       additionalProperties:
                         description: How the form shows one parameter.
                         properties:
+                          enabledWhen:
+                            description: |-
+                              When the parameter may be changed: one CEL expression, `${…}`, over
+                              `params`.
+                            nullable: true
+                            type: string
                           kind:
                             description: |-
-                              For `clusterPicker`: the kind of the objects it picks from, such as
-                              `StorageClass`.
+                              For `clusterPicker`: the kind of the objects it picks from:
+                              `StorageClass`, `Secret`, `ConfigMap`, or a kind a template
+                              generates.
                             nullable: true
                             type: string
                           labels:
@@ -412,10 +539,27 @@ spec:
                               For `radio` and `select`: the label of each value of the
                               parameter's enum, plain text.
                             type: object
+                          step:
+                            description: "For `slider`: the step between two values; 1 without it."
+                            nullable: true
+                            type: number
                           type:
+                            description: The widget.
+                            enum:
+                              - text
+                              - textarea
+                              - number
+                              - slider
+                              - toggle
+                              - radio
+                              - select
+                              - clusterPicker
+                            type: string
+                          visibleWhen:
                             description: |-
-                              One of `text`, `textarea`, `number`, `slider`, `toggle`, `radio`,
-                              `select` and `clusterPicker`.
+                              When the parameter shows: one CEL expression, `${…}`, over
+                              `params`. A hidden parameter keeps its default.
+                            nullable: true
                             type: string
                         required:
                           - type

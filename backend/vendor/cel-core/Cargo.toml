@@ -13,12 +13,19 @@ publish = false
 [lib]
 name = "cel_core"
 
+[features]
+default = ["tzdb"]
+# The time zone database, bundled, so no build reads files. Without it, a
+# named zone's offsets come from the host `time::set_zone_offsets` names.
+tzdb = ["jiff/tzdb-bundle-always"]
+
 [dependencies]
 # Only the time zone database: the calendar arithmetic is in src/eval/time.rs.
-# The database is bundled, so the WebAssembly build reads no files.
-jiff = { version = "1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
+jiff = { version = "1.1.0", default-features = false, features = ["std"] }
 logos = "0.14"
-regex = "1.10"
+# Without the `perf` feature's faster matching engines and literal
+# searches, which double the WebAssembly module's regex code.
+regex = { version = "1.10", default-features = false, features = ["std", "unicode"] }
 
 [lints]
 workspace = true

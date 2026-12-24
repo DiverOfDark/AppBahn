@@ -1,3 +1,5 @@
+{{- if include "appbahn-templates.on" (list .Values.templates "postgres") }}
+---
 # A PostgreSQL database on CloudNativePG: one `Cluster` per instance, and
 # its credentials in a binding Secret that follows the contract
 # postgresql/v1. Each major version runs CloudNativePG's standard image of
@@ -44,18 +46,18 @@ spec:
     type: object
     properties:
       size:
-        description: "How much CPU and memory each server gets, and how many servers there are unless instances says: small is 1 server, medium 2, large 3, with failover to a replica."
+        description: "How much CPU and memory each server gets, and how many servers run: small 1, medium 2, large 3. From 2 on, a replica takes over when the primary fails."
         type: string
         enum: [small, medium, large]
         default: small
       instances:
-        description: "How many servers run, with failover to a replica from 2 on; 0 takes the number from size."
+        description: "How many servers run, in place of the number size gives; 0 keeps the size's number."
         type: integer
         minimum: 0
         maximum: 9
         default: 0
       storage:
-        description: "The size of each server's volume, such as 10Gi. It may only grow: raising it grows the volumes where their StorageClass allows volume expansion."
+        description: "The disk of each server, such as 10Gi. It can grow later, never shrink."
         type: string
         pattern: "^[1-9][0-9]*(Mi|Gi|Ti)$"
         default: 10Gi
@@ -63,7 +65,7 @@ spec:
           - rule: "quantity(self).compareTo(quantity(oldSelf)) >= 0"
             message: "storage may only grow: a volume cannot shrink"
       storageClass:
-        description: "The StorageClass of the servers' volumes; empty for the cluster's default. Fixed once the database exists: moving to another class is a migration."
+        description: "The kind of disk; empty for the cluster's default. It cannot change once the database exists."
         type: string
         default: ""
         x-kubernetes-validations:
@@ -75,12 +77,12 @@ spec:
         enum: [15, 16, 17, 18]
         default: 18
       backupSchedule:
-        description: "When to take a base backup, with the slot backup filled: a cron expression with seconds, such as 0 0 3 * * * for 03:00 every day. WAL is archived continuously in between."
+        description: "When to take a full backup, once a bucket is connected for backups: a cron expression with seconds, such as 0 0 3 * * * for 03:00 every day. Changes are archived continuously in between."
         type: string
         pattern: "^(@[a-z]+|[^ ]+( [^ ]+){5})$"
         default: "0 0 3 * * *"
       backupRetention:
-        description: "How long backups are kept, with the slot backup filled: days, weeks or months, such as 30d, 4w or 6m."
+        description: "How long backups are kept: days, weeks or months, such as 30d, 4w or 6m."
         type: string
         pattern: "^[1-9][0-9]*[dwm]$"
         default: 30d
@@ -123,7 +125,7 @@ spec:
         spec:
           instances: "${params.instances > 0 ? params.instances : {'small': 1, 'medium': 2, 'large': 3}[params.size]}"
           imageName: >-
-            ${{
+            {{ "${{" }}
               15: 'ghcr.io/cloudnative-pg/postgresql:15.20-standard-trixie@sha256:30ef5aecd9afb6f871a0110eb30b2b62c5bfa0fe30efe75e086aa252c2abd387',
               16: 'ghcr.io/cloudnative-pg/postgresql:16.16-standard-trixie@sha256:fd5815e556d77de35e1a01ebbbdd6a3b51912a96f512ce54588de053701c90d0',
               17: 'ghcr.io/cloudnative-pg/postgresql:17.12-standard-trixie@sha256:1c5cf41945f978ab5d0147b48f73f5b39baa06c6c7e369726a25645c69db834f',
@@ -131,10 +133,10 @@ spec:
             }[params.version]}
           resources:
             requests:
-              cpu: "${{'small': '250m', 'medium': '1', 'large': '2'}[params.size]}"
-              memory: "${{'small': '512Mi', 'medium': '2Gi', 'large': '8Gi'}[params.size]}"
+              cpu: "{{ "${{" }}'small': '250m', 'medium': '1', 'large': '2'}[params.size]}"
+              memory: "{{ "${{" }}'small': '512Mi', 'medium': '2Gi', 'large': '8Gi'}[params.size]}"
             limits:
-              memory: "${{'small': '512Mi', 'medium': '2Gi', 'large': '8Gi'}[params.size]}"
+              memory: "{{ "${{" }}'small': '512Mi', 'medium': '2Gi', 'large': '8Gi'}[params.size]}"
           storage: >-
             ${params.storageClass == ''
               ? {'size': params.storage}
@@ -194,13 +196,19 @@ spec:
     version: ${string(params.version)}
     ca.crt: ${secret(db.metadata.name + '-ca')['ca.crt']}
   ui:
+    title: Postgres
+    description: A PostgreSQL database, with failover and backups
+    icon: database
+    category: data
     groups:
       - title: Database
-        fields: [version, size, instances]
-      - title: Storage
-        fields: [storage, storageClass]
+        fields: [version, size, storage]
       - title: Backups
         fields: [backupSchedule, backupRetention]
+        collapsed: true
+      - title: Advanced
+        fields: [instances, storageClass]
+        collapsed: true
     widgets:
       version: { type: select }
       size:
@@ -218,6 +226,20 @@ spec:
       storageClass: { type: clusterPicker, kind: StorageClass }
       backupSchedule: { type: text }
       backupRetention: { type: text }
+    outputs:
+      uri: { label: Connection string, order: 1, masked: true, copy: true }
+      host: { label: Host, order: 2, copy: true }
+      port: { label: Port, order: 3 }
+      database: { label: Database, order: 4 }
+      username: { label: User, order: 5 }
+      password: { label: Password, order: 6, masked: true, copy: true }
+      sslmode: { label: TLS mode, order: 7 }
+      version: { label: Version, order: 8 }
+      ca.crt: { label: CA certificate, order: 9, masked: true, copy: true }
+    columns:
+      - { name: PostgreSQL, value: "${params.version}" }
+      - { name: Size, value: "${params.size}" }
+      - { name: Storage, value: "${params.storage}" }
   tenancy:
     contract: postgresql/v1
     manifests:
@@ -268,3 +290,4 @@ spec:
       sslmode: require
       version: ${string(params.version)}
       ca.crt: ${secret(db.metadata.name + '-ca')['ca.crt']}
+{{- end }}

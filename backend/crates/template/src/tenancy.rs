@@ -115,6 +115,7 @@ pub fn spec(template: &ResourceTemplateSpec) -> Option<ResourceTemplateSpec> {
         manifests,
         ready_when: tenancy.ready_when.clone(),
         outputs: tenancy.outputs.clone(),
+        outputs_from: None,
         provides: vec![tenancy.contract.clone()],
         tenancy: None,
         ..template.clone()

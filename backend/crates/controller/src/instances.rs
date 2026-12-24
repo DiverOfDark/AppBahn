@@ -95,6 +95,7 @@ use crate::apply::{Applier, Refusal, gvk};
 use crate::dependencies::{self, Resolution};
 use crate::requirements::{self, Installed};
 use crate::sharing::{self, Lists};
+use crate::watching::Failures;
 use crate::{retry, volumes};
 
 /// How often an instance is rendered and applied again without an event,
@@ -455,6 +456,10 @@ async fn follow(
     ctx: &Context,
 ) {
     let mut results = std::pin::pin!(results);
+    // The queue merges the watches of every kind the instances render: a
+    // reconcile that works says nothing of the one that fails, so only a
+    // pause in the failures ends one.
+    let mut failures = Failures::new("watching instances and what they render");
     while let Some(result) = results.next().await {
         match result {
             Ok((instance, _)) => tracing::debug!(%instance, "reconciled"),
@@ -466,6 +471,9 @@ async fn follow(
                 tracing::info!(kind = %ctx.crd_name, "no template generates the kind any more");
                 return;
             }
+            // The error policy logged it.
+            Err(kube::runtime::controller::Error::ReconcilerFailed(..)) => {}
+            Err(kube::runtime::controller::Error::QueueError(error)) => failures.failed(&error),
             Err(error) => tracing::warn!(%error, "an instance's reconcile failed"),
         }
     }
@@ -659,7 +667,7 @@ impl Context {
 }
 
 fn error_policy(_: Arc<DynamicObject>, error: &Error, _: Arc<Context>) -> Action {
-    tracing::warn!(%error, "retrying an instance");
+    crate::log_retry(error, "an instance's reconcile failed; retrying");
     Action::requeue(retry_after(error))
 }
 
@@ -667,9 +675,10 @@ fn error_policy(_: Arc<DynamicObject>, error: &Error, _: Arc<Context>) -> Action
 /// race with another writer is retried after a second, anything else after
 /// [`retry`].
 fn retry_after(error: &Error) -> Duration {
-    match error {
-        kube::Error::Api(s) if s.code == 409 => Duration::from_secs(1),
-        _ => retry(),
+    if crate::lost_race(error) {
+        Duration::from_secs(1)
+    } else {
+        retry()
     }
 }
 
@@ -1825,7 +1834,7 @@ async fn write_outputs(
     let outputs = values
         .into_iter()
         .map(|(name, value)| {
-            let is_secret = secret.contains(&name);
+            let is_secret = secret.contains(&name) || renderer.is_unlisted_output(&name);
             OutputStatus {
                 value: (!is_secret).then_some(value),
                 secret: is_secret,

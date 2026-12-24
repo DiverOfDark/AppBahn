@@ -118,7 +118,6 @@ kind: Ingress
 metadata:
   annotations:
     appbahn.cloud/manifest: ingress
-    cert-manager.io/cluster-issuer: apps
   labels:
     app.kubernetes.io/managed-by: appbahn
     appbahn.cloud/template: webapp
@@ -145,7 +144,32 @@ spec:
   tls:
   - hosts:
     - shop.webapp-exposed.apps.localhost
-    secretName: shop-tls
+    secretName: shop-cert
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  annotations:
+    appbahn.cloud/manifest: certificate
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: webapp
+  name: shop-cert
+  namespace: webapp-exposed
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: shop
+spec:
+  dnsNames:
+  - shop.webapp-exposed.apps.localhost
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: apps
+  secretName: shop-cert
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -153,7 +177,6 @@ metadata:
   annotations:
     appbahn.cloud/key: shop.example.com
     appbahn.cloud/manifest: domains
-    cert-manager.io/cluster-issuer: custom-domains
   labels:
     app.kubernetes.io/managed-by: appbahn
     appbahn.cloud/template: webapp
@@ -180,7 +203,7 @@ spec:
   tls:
   - hosts:
     - shop.example.com
-    secretName: shop-domain-shop.example.com-tls
+    secretName: shop-domain-shop.example.com-cert
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -188,7 +211,6 @@ metadata:
   annotations:
     appbahn.cloud/key: www.shop.example.com
     appbahn.cloud/manifest: domains
-    cert-manager.io/cluster-issuer: custom-domains
   labels:
     app.kubernetes.io/managed-by: appbahn
     appbahn.cloud/template: webapp
@@ -215,4 +237,56 @@ spec:
   tls:
   - hosts:
     - www.shop.example.com
-    secretName: shop-domain-www.shop.example.com-tls
+    secretName: shop-domain-www.shop.example.com-cert
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  annotations:
+    appbahn.cloud/key: shop.example.com
+    appbahn.cloud/manifest: domainCertificates
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: webapp
+  name: shop-domain-shop.example.com-cert
+  namespace: webapp-exposed
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: shop
+spec:
+  dnsNames:
+  - shop.example.com
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: custom-domains
+  secretName: shop-domain-shop.example.com-cert
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  annotations:
+    appbahn.cloud/key: www.shop.example.com
+    appbahn.cloud/manifest: domainCertificates
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: webapp
+  name: shop-domain-www.shop.example.com-cert
+  namespace: webapp-exposed
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: shop
+spec:
+  dnsNames:
+  - www.shop.example.com
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: custom-domains
+  secretName: shop-domain-www.shop.example.com-cert

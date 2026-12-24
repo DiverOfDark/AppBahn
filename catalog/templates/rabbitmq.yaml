@@ -1,3 +1,5 @@
+{{- if include "appbahn-templates.on" (list .Values.templates "rabbitmq") }}
+---
 # A RabbitMQ message broker on the RabbitMQ Cluster Operator: one
 # `RabbitmqCluster` per instance, and the address and credentials of its
 # default user in a binding Secret that follows the contract amqp/v1.
@@ -52,18 +54,18 @@ spec:
         metadata:
           name: ${resource.metadata.name}
         spec:
-          replicas: "${{'small': 1, 'medium': 3, 'large': 3}[params.size]}"
+          replicas: "{{ "${{" }}'small': 1, 'medium': 3, 'large': 3}[params.size]}"
           image: docker.io/library/rabbitmq:4.3.8-management@sha256:232bd41fe23db3dc49f27eb78b978d67e0a1dfd05375a1334a2093df44fee701
           resources:
             requests:
-              cpu: "${{'small': '250m', 'medium': '1', 'large': '2'}[params.size]}"
-              memory: "${{'small': '1Gi', 'medium': '2Gi', 'large': '8Gi'}[params.size]}"
+              cpu: "{{ "${{" }}'small': '250m', 'medium': '1', 'large': '2'}[params.size]}"
+              memory: "{{ "${{" }}'small': '1Gi', 'medium': '2Gi', 'large': '8Gi'}[params.size]}"
             limits:
-              memory: "${{'small': '1Gi', 'medium': '2Gi', 'large': '8Gi'}[params.size]}"
+              memory: "{{ "${{" }}'small': '1Gi', 'medium': '2Gi', 'large': '8Gi'}[params.size]}"
           # One expression, so that `storageClassName` is left out when
           # `storageClass` is empty: the cluster's default class applies.
           persistence: >-
-            ${{
+            {{ "${{" }}
               'storage': params.storage,
               ?'storageClassName': params.storageClass != ''
                 ? optional.of(params.storageClass)
@@ -89,3 +91,15 @@ spec:
     username: ${secret(broker.metadata.name + '-default-user').username}
     password: ${secret(broker.metadata.name + '-default-user').password}
     uri: amqp://${secret(broker.metadata.name + '-default-user').username}:${secret(broker.metadata.name + '-default-user').password}@${broker.metadata.name}:5672/%2F
+  ui:
+    title: RabbitMQ
+    description: A RabbitMQ message broker
+    icon: queue
+    category: messaging
+    outputs:
+      uri: { label: Connection string, order: 1, masked: true, copy: true }
+      host: { label: Host, order: 2, copy: true }
+      port: { label: Port, order: 3 }
+      username: { label: User, order: 4 }
+      password: { label: Password, order: 5, masked: true, copy: true }
+{{- end }}

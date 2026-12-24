@@ -1,0 +1,14 @@
+# Some properties of an entry of a ClusterSecretStore, each under the
+# output key an app reads it by, read again every 15 minutes.
+apiVersion: templates.appbahn.cloud/v1
+kind: RemoteSecret
+metadata:
+  name: dashboard
+  namespace: remote-secret-properties
+spec:
+  key: dashboard
+  store: { name: openbao-store, kind: ClusterSecretStore }
+  refreshInterval: 15m
+  properties:
+    CALENDAR_API_KEY: api_key
+    ICS_URLS: ics_urls

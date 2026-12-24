@@ -28,6 +28,7 @@ allow = [
   # foldhash, the hasher of hashbrown in the Kubernetes controller runtime.
   "Zlib",
   # zstd-sys: the zstd library, with which the results cache packs entries.
+  # Also rusty-s3, which signs the uploads of a run's results.
   "BSD-2-Clause",
 ]
 confidence-threshold = 0.9

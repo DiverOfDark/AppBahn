@@ -1,0 +1,8 @@
+# Every property of one entry of the default store.
+apiVersion: templates.appbahn.cloud/v1
+kind: RemoteSecret
+metadata:
+  name: dashboard
+  namespace: remote-secret-default
+spec:
+  key: dashboard

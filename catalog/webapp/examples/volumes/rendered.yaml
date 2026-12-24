@@ -89,6 +89,9 @@ spec:
           name: volume-media
           readOnly: true
       enableServiceLinks: false
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
       volumes:
       - name: volume-media
         persistentVolumeClaim:
@@ -126,7 +129,6 @@ kind: Ingress
 metadata:
   annotations:
     appbahn.cloud/manifest: ingress
-    cert-manager.io/cluster-issuer: apps
   labels:
     app.kubernetes.io/managed-by: appbahn
     appbahn.cloud/template: webapp
@@ -153,4 +155,29 @@ spec:
   tls:
   - hosts:
     - shop.webapp-volumes.apps.localhost
-    secretName: shop-tls
+    secretName: shop-cert
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  annotations:
+    appbahn.cloud/manifest: certificate
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: webapp
+  name: shop-cert
+  namespace: webapp-volumes
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: shop
+spec:
+  dnsNames:
+  - shop.webapp-volumes.apps.localhost
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: apps
+  secretName: shop-cert

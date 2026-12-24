@@ -81,6 +81,7 @@ rules:
       - ""
     resources:
       - namespaces
+      - events
     verbs:
       - get
       - list

@@ -218,7 +218,7 @@ const CLAIM: &str = "PersistentVolumeClaim";
 pub static WALKED: &[(&str, &str, &str, &str)] = &[("apps", "v1", "ReplicaSet", "replicasets")];
 
 /// How deep the walk goes below a rendered object.
-const DEPTH: usize = 8;
+pub const DEPTH: usize = 8;
 
 /// cert-manager's Certificate, which an Ingress's annotation asks for.
 pub const CERTIFICATE: (&str, &str, &str, &str) =
@@ -282,23 +282,31 @@ pub fn certificate_question(namespace: &str) -> Question {
 
 /// The Certificates among `all` that belong to an instance that rendered
 /// `objects` and shows the Ingresses `ingresses`: those it rendered itself,
-/// and those its Ingresses own.
+/// first, then those its Ingresses own, such as one cert-manager made from
+/// an Ingress's annotation before the instance rendered its own for the
+/// same host.
 pub fn certificates_of(
     all: Vec<Arc<DynamicObject>>,
     objects: &[RenderedObject],
     ingresses: &[&str],
 ) -> Vec<Arc<DynamicObject>> {
-    all.into_iter()
+    let rendered = |c: &DynamicObject| {
+        let name = c.name_any();
+        objects
+            .iter()
+            .any(|o| o.group() == CERTIFICATE.0 && o.kind == CERTIFICATE.2 && o.name == name)
+    };
+    let (mut ours, owned): (Vec<_>, Vec<_>) = all
+        .into_iter()
         .filter(|c| {
-            let name = c.name_any();
-            objects
-                .iter()
-                .any(|o| o.group() == CERTIFICATE.0 && o.kind == CERTIFICATE.2 && o.name == name)
+            rendered(c)
                 || c.owner_references()
                     .iter()
                     .any(|o| o.kind == "Ingress" && ingresses.contains(&o.name.as_str()))
         })
-        .collect()
+        .partition(|c| rendered(c));
+    ours.extend(owned);
+    ours
 }
 
 /// An object in an instance's namespace that the walk may reach: one of a
@@ -310,7 +318,48 @@ pub struct Node {
     pub shape: Option<&'static Shape>,
     /// Its kind, such as `ReplicaSet`.
     pub kind: String,
+    /// Its API group, empty for the core group.
+    pub group: String,
+    /// Its kind's plural, such as `replicasets`.
+    pub plural: String,
     pub object: Arc<DynamicObject>,
+}
+
+impl Node {
+    /// An object of a common kind.
+    pub fn shaped(shape: &'static Shape, object: Arc<DynamicObject>) -> Node {
+        Node {
+            shape: Some(shape),
+            kind: shape.kind.to_owned(),
+            group: shape.group.to_owned(),
+            plural: shape.plural.to_owned(),
+            object,
+        }
+    }
+
+    /// An object of a kind the walk only passes through, served as
+    /// `resource`: its metadata alone, or its metadata and status, for a
+    /// kind a template renders.
+    pub fn passed(resource: &ApiResource, object: Arc<DynamicObject>) -> Node {
+        Node {
+            shape: None,
+            kind: resource.kind.clone(),
+            group: resource.group.clone(),
+            plural: resource.plural.clone(),
+            object,
+        }
+    }
+
+    /// The question that decides whether a person sees it.
+    pub fn question(&self, namespace: &str) -> Question {
+        Question::object("list", &self.group, &self.plural, namespace, "")
+    }
+
+    /// Whether the cache holds only its metadata, as of a kind the walk
+    /// passes through, such as a ReplicaSet.
+    pub fn metadata_only(&self) -> bool {
+        self.shape.is_none() && self.object.data.get("status").is_none()
+    }
 }
 
 /// The objects of a namespace the walk may reach, by what owns them.
@@ -366,6 +415,46 @@ impl Tree {
         self.nodes.iter().find(|n| {
             n.shape.is_some_and(|s| std::ptr::eq(s, shape)) && n.object.name_any() == name
         })
+    }
+
+    /// Where the object the instance rendered as `object` is among the
+    /// nodes, when the cache holds it.
+    pub fn rendered(&self, object: &RenderedObject) -> Option<usize> {
+        self.nodes.iter().position(|n| {
+            n.group == object.group() && n.kind == object.kind && n.object.name_any() == object.name
+        })
+    }
+
+    /// The node at `at`.
+    pub fn node(&self, at: usize) -> &Node {
+        &self.nodes[at]
+    }
+
+    /// What the node at `at` owns: by owner reference, and a StatefulSet's
+    /// claims by name.
+    pub fn children(&self, at: usize) -> Vec<usize> {
+        let node = &self.nodes[at];
+        let uid = node.object.uid().unwrap_or_default();
+        let mut children = self.by_owner.get(&uid).cloned().unwrap_or_default();
+        if node.shape.is_some_and(|s| s.kind == "StatefulSet") {
+            children.extend(self.tree_claims_of(at));
+        }
+        children
+    }
+
+    /// What the object the instance rendered as `object` owns, known by its
+    /// group, kind and name, for one the cache does not hold.
+    pub fn children_by_name(&self, object: &RenderedObject) -> Vec<usize> {
+        let key = (
+            object.group().to_owned(),
+            object.kind.clone(),
+            object.name.clone(),
+        );
+        self.by_owner_name.get(&key).cloned().unwrap_or_default()
+    }
+
+    fn tree_claims_of(&self, at: usize) -> Vec<usize> {
+        self.claims_of_set(&self.nodes[at].object)
     }
 
     /// The claims a StatefulSet's claim templates made, named
@@ -608,7 +697,7 @@ impl<'a> Walk<'a> {
 
 /// Keeps of an object what reading it takes, so the cache holds less: no
 /// managed fields or last applied configuration, and of a pod template only
-/// each container's name and image.
+/// each container's name and image, and each init container's name.
 pub fn trim(object: &mut DynamicObject) {
     object.metadata.managed_fields = None;
     if let Some(annotations) = object.metadata.annotations.as_mut() {
@@ -631,8 +720,29 @@ pub fn trim(object: &mut DynamicObject) {
             .flatten()
             .map(|c| json!({"name": c["name"], "image": c["image"]}))
             .collect();
-        *pods = json!({"containers": containers});
+        let init: Vec<Value> = pods["initContainers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| json!({"name": c["name"]}))
+            .collect();
+        *pods = if init.is_empty() {
+            json!({"containers": containers})
+        } else {
+            json!({"containers": containers, "initContainers": init})
+        };
     }
+}
+
+/// Keeps of an object of a kind a template renders its metadata, but
+/// managed fields and the last applied configuration, and its status: what
+/// its health reads.
+pub fn status_only(object: &mut DynamicObject) {
+    object.metadata.managed_fields = None;
+    if let Some(annotations) = object.metadata.annotations.as_mut() {
+        annotations.remove("kubectl.kubernetes.io/last-applied-configuration");
+    }
+    object.data = json!({"status": object.data["status"].take()});
 }
 
 fn fact(label: &str, value: impl Into<String>) -> Fact {
@@ -919,7 +1029,7 @@ fn service(s: &Value, _: &Around) -> Reading {
 
 /// Why a container cannot run, when it waits for one of these: a pod
 /// that does so is degraded, not starting.
-const STUCK: &[&str] = &[
+pub const STUCK: &[&str] = &[
     "CrashLoopBackOff",
     "ImagePullBackOff",
     "ErrImagePull",
@@ -988,6 +1098,23 @@ fn read_pods(pods: &[&Value]) -> Reading {
         facts.push(fact("Reason", reason));
     }
     (Some(health), facts)
+}
+
+/// A node of `kind`: of its shape, or of a stand-in group, `example.com`,
+/// with the plural `<kind>s`, for a kind the cards do not show.
+#[cfg(test)]
+pub fn test_node(kind: &str, object: Arc<DynamicObject>) -> Node {
+    match KINDS.iter().find(|s| s.kind == kind) {
+        Some(shape) => Node::shaped(shape, object),
+        None => {
+            let (group, version) = match kind {
+                "ReplicaSet" => ("apps", "v1"),
+                _ => ("example.com", "v1"),
+            };
+            let plural = format!("{}s", kind.to_lowercase());
+            Node::passed(&walked_resource((group, version, kind, &plural)), object)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1242,6 +1369,34 @@ mod tests {
     }
 
     #[test]
+    fn a_host_shows_the_certificate_the_instance_rendered_before_one_its_ingress_owns() {
+        let objects: Vec<RenderedObject> = serde_json::from_value(json!([
+            {"apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "name": "a", "manifest": "ingress"},
+            {"apiVersion": "cert-manager.io/v1", "kind": "Certificate", "name": "a-cert", "manifest": "certificate"},
+        ]))
+        .expect("objects");
+        let all = vec![
+            certificate("a-tls", "a", "a.shop.apps.localhost", Some("True")),
+            certificate("a-cert", "none", "a.shop.apps.localhost", Some("False")),
+        ];
+        let around = Around {
+            certificates: Some(certificates_of(all, &objects, &["a"])),
+        };
+        let ingress = json!({
+            "metadata": {"name": "a"},
+            "spec": {
+                "rules": [{"host": "a.shop.apps.localhost"}],
+                "tls": [{"hosts": ["a.shop.apps.localhost"]}],
+            },
+        });
+        let w = read("Ingress", ingress, &around);
+        assert_eq!(
+            w.facts[0].state.as_ref().map(|s| s.text.as_str()),
+            Some("Certificate: DoesNotExist")
+        );
+    }
+
+    #[test]
     fn a_service_shows_its_type_its_ports_and_its_external_address() {
         let around = Around::default();
         let w = read(
@@ -1325,11 +1480,7 @@ mod tests {
         if let (Some(value), Some(rest)) = (value.as_object_mut(), rest.as_object()) {
             value.extend(rest.clone());
         }
-        Node {
-            shape: KINDS.iter().find(|s| s.kind == kind),
-            kind: kind.to_owned(),
-            object: Arc::new(object(value)),
-        }
+        test_node(kind, Arc::new(object(value)))
     }
 
     fn rendered(api_version: &str, kind: &str, name: &str) -> RenderedObject {
@@ -1655,12 +1806,14 @@ mod tests {
         );
         let mut pod = object(
             json!({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "p"},
-            "spec": {"nodeName": "n", "containers": [{"name": "app", "image": "app:1", "args": ["x"]}]}}),
+            "spec": {"nodeName": "n", "containers": [{"name": "app", "image": "app:1", "args": ["x"]}],
+                     "initContainers": [{"name": "wait", "image": "wait:1", "args": ["y"]}]}}),
         );
         trim(&mut pod);
+        // The init containers' names, whose logs can be read.
         assert_eq!(
             pod.data["spec"],
-            json!({"containers": [{"name": "app", "image": "app:1"}]})
+            json!({"containers": [{"name": "app", "image": "app:1"}], "initContainers": [{"name": "wait"}]})
         );
     }
 }

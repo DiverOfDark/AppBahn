@@ -36,6 +36,61 @@ volumeTiers:
       ReadWriteOnce: ""
       ReadWriteMany: ""
 
+# How the `webapp` template exposes apps: each at
+# <app>.<namespace>.<domain>, through an Ingress of the class
+# ingressClassName, "" for the cluster's default, with its certificate from
+# the ClusterIssuer issuer; each custom domain through an Ingress of its
+# own, with its certificate from the ClusterIssuer customDomainsIssuer,
+# which solves HTTP-01. The domain needs a wildcard DNS record,
+# *.<domain>, that points at the ingress controller.
+#
+# tls: false serves every host over plain HTTP, with no certificate, for a
+# cluster without cert-manager: the template then renders no Certificate
+# and does not require cert-manager.
+#
+# ingressAnnotationPrefixes lists the prefixes an annotation of an app's own
+# Ingress may start with, which its `ingressAnnotations` set, such as
+# hugin.dev/ for a dashboard that lists apps: none by default, as an
+# annotation can change how the ingress controller serves the app.
+webapp:
+  domain: apps.localhost
+  ingressClassName: ""
+  issuer: apps
+  customDomainsIssuer: custom-domains
+  tls: true
+  ingressAnnotationPrefixes: []
+
+# The Ceph object store of the `bucket-ceph` template: the StorageClass of
+# Rook's bucket provisioner that creates its buckets, which should retain a
+# bucket when its claim is deleted, as the template's instances keep their
+# buckets, and the endpoint and region of the store's gateway. The defaults
+# are the names of Rook's examples.
+bucketCeph:
+  storageClassName: rook-ceph-retain-bucket
+  endpoint: http://rook-ceph-rgw-my-store.rook-ceph.svc:80
+  region: us-east-1
+
+# The Garage cluster of the `bucket-garage` template: the GarageCluster its
+# buckets and keys are in, and the endpoint and region of its S3 API. The
+# defaults are those of a GarageCluster `garage` in the namespace `garage`.
+bucketGarage:
+  cluster:
+    name: garage
+    namespace: garage
+  endpoint: http://garage.garage.svc:3900
+  region: garage
+
+# The SeaweedFS cluster of the `bucket-seaweedfs` template: the Seaweed its
+# buckets, identities and credentials are in, and the endpoint and region
+# of its S3 gateway. The defaults are those of a Seaweed `seaweedfs` in the
+# namespace `seaweedfs`.
+bucketSeaweedfs:
+  cluster:
+    name: seaweedfs
+    namespace: seaweedfs
+  endpoint: http://seaweedfs-s3.seaweedfs.svc:8333
+  region: us-east-1
+
 # Your own templates and contracts, or any other object, installed with the
 # curated ones, as you would apply them.
 #   additionalObjects:
@@ -45,3 +100,20 @@ volumeTiers:
 #         name: internal-queue
 #       spec: { ... }
 additionalObjects: []
+
+# The store the `remote-secret` template reads when an instance names none:
+# a SecretStore, looked up in the instance's namespace, or a
+# ClusterSecretStore, of the External Secrets Operator. An instance may
+# name any other: which entries a namespace may read is the store's own
+# business, its conditions and access policy. refreshInterval is how often
+# the operator reads an entry again, unless the instance says otherwise.
+#   remoteSecret:
+#     defaultStore:
+#       name: openbao-store
+#       kind: ClusterSecretStore
+#     refreshInterval: 15m
+remoteSecret:
+  defaultStore:
+    name: default
+    kind: SecretStore
+  refreshInterval: 1h

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/api", "crates/appbahn", "crates/cel", "crates/controller", "crates/template", "crates/ui", "crates/cel/wasm", "vendor/cel-core"]
 
 [workspace.package]
-version = "0.0.5"
+version = "0.0.6"
 edition = "2024"
 rust-version = "1.100"
 license = "Elastic-2.0"
@@ -37,3 +37,12 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# The CEL engine's WebAssembly module, which the web app downloads: built
+# for size, as one unit, without symbol names.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true

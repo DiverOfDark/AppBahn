@@ -1,5 +1,56 @@
 Every release of AppBahn, newest first, with its new features and fixes.
 
+## 0.0.6 (2026-12-24)
+
+### Features
+
+- **ui:** Create an instance from its template's form
+- **ui:** Shape the form with the template's UI hints
+- **deploy:** Run every master commit on the homelab
+- **deploy:** Serve the web UI on the homelab
+- **catalog:** Take webapp and bucket-ceph names from values
+- **ui:** Edit and delete an instance from its view
+- **ui:** Output hints and list columns
+- **ui:** Show an instance's tree and events
+- **ui:** Stream a pod's logs in the instance view
+- **ui:** Add the command palette
+- **catalog:** Read secrets from an external store
+- **site:** Add the Impressum and the privacy policy
+- **catalog:** Set the CPU and memory of a webapp's builds
+- **ui:** Open on the project page and create from anywhere
+- **catalog:** Let a webapp annotate its own Ingress
+- **ui:** Pick what an instance uses in its form
+- **ui:** Complete and check expressions in an app's variables
+- **ui:** Insert outputs and preview values in variables
+
+### Fixes
+
+- **deploy:** Let the homelab namespace run GitImage's builds
+- **ci:** Never show a skipped check on a pull request
+- **e2e:** Wait until the controller checked the catalog's templates
+- **deps:** Update all dependencies
+- **deploy:** Rebuild the repository's crates in the homelab image
+- **logs:** Log watch drops and lost write races without warnings
+- **deploy:** Let the homelab's controller read secrets from OpenBao
+- **catalog:** Let non-root webapps write their volumes
+- **deps:** Update all dependencies
+- **ui:** Act on the design critique of the web UI
+- **catalog:** Name a built webapp's image in its pod template
+- **site:** Square Starlight's corners and drop its shadows
+- **homelab:** Let the controller handle Certificates
+- **ui:** Wrap a long permission in an empty state at a phone's width
+- **e2e:** Open the edit form once its instance is ready
+- **ui:** Simplify the instance view, forms, logs and templates
+- **ui:** Show coloured log lines in their colours
+- **ui:** Keep a name typed the moment the project switcher opens
+- **e2e:** Give each demo's terminal its own kubectl cache
+- **e2e:** Delete a tutorial's namespace without a stall
+- **e2e:** Look for an edited mount once its form shows
+- **ui:** Line the logo up with the top bar
+- **e2e:** Wait until a role a test gives works
+- **e2e:** Keep k3s alive when the machine is busy
+- **e2e:** Walk the docs as a user no other test uses
+
 ## 0.0.5 (2026-12-18)
 
 ### Features

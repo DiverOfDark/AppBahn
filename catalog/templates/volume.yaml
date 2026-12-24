@@ -141,4 +141,12 @@ spec:
   outputs:
     claimName: ${claim.metadata.name}
     accessMode: ${params.accessMode}
+  ui:
+    title: Volume
+    description: A disk an app mounts
+    icon: volume
+    category: data
+    outputs:
+      claimName: { label: Claim, order: 1, copy: true }
+      accessMode: { label: Access mode, order: 2 }
 {{- end }}

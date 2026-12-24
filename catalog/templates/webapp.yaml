@@ -1,13 +1,49 @@
+{{- /* The webapp template, with the values of .Values.webapp: the domain
+in the app's own host, whether its hosts are served over HTTPS, with
+Certificates, the issuers in its two kinds of Certificate, the ingress
+class, when one is set, in both kinds of Ingress, and the prefixes an
+annotation of the app's own Ingress may start with in the rule on
+ingressAnnotations and the expression that sets them. Values it cannot use
+fail the install. */ -}}
+{{- if include "appbahn-templates.on" (list .Values.templates "webapp") }}
+{{- include "appbahn-templates.name" (list "webapp.domain" .Values.webapp.domain) }}
+{{- $tls := .Values.webapp.tls }}
+{{- if not (kindIs "bool" $tls) }}
+{{- fail (printf "webapp.tls: %v is not true or false" $tls) }}
+{{- end }}
+{{- if $tls }}
+{{- include "appbahn-templates.name" (list "webapp.issuer" .Values.webapp.issuer) }}
+{{- include "appbahn-templates.name" (list "webapp.customDomainsIssuer" .Values.webapp.customDomainsIssuer) }}
+{{- end }}
+{{- with .Values.webapp.ingressClassName }}
+{{- include "appbahn-templates.name" (list "webapp.ingressClassName" .) }}
+{{- end }}
+{{- $prefixes := .Values.webapp.ingressAnnotationPrefixes | default list }}
+{{- if not (kindIs "slice" $prefixes) }}
+{{- fail "webapp.ingressAnnotationPrefixes is not a list of prefixes, such as [hugin.dev/]" }}
+{{- end }}
+{{- range $prefixes }}
+{{- if not (and (kindIs "string" .) (regexMatch "^[A-Za-z0-9][-A-Za-z0-9_./]*$" .)) }}
+{{- fail (printf "webapp.ingressAnnotationPrefixes: %v is not the start of an annotation's key, such as hugin.dev/" .) }}
+{{- end }}
+{{- end }}
+---
 # An app that serves HTTP, run as a Deployment with a Service in front of
 # it. It needs no operator.
 #
 # Its `source` is an image, pinned by digest, or a Git repository GitImage
 # builds it from. With `source.git`, the app renders a GitImage for the
 # branch and binds its container to it: GitImage holds the app's pods until
-# the first image exists, starts them with its digest, and rolls the app out
-# on each new image. How to build is the repository's own: the Dockerfile
-# in the source's path, its build arguments' defaults included. The outputs
-# `image` and `commit` name what the app runs.
+# the first image exists and starts them with its digest. From then on the
+# pod template names the GitImage's current image, its commit and digest,
+# the values GitImage pins on each new image, so the app rolls out once per
+# image, whichever of the two writes them first, also where GitImage writes
+# the image into templates for scanners. How to build is the repository's own: the Dockerfile
+# in the source's path, its build arguments' defaults included. The CPU and
+# memory a build gets are the instance's, `source.git.buildResources`,
+# since they depend on the cluster that builds it: without them a build
+# gets GitImage's defaults. A change to them applies from the next build.
+# The outputs `image` and `commit` name what the app runs.
 #
 # A private repository takes credentials: over HTTPS a `username` and a
 # `password`, such as an access token, over SSH an `identity`, such as a
@@ -26,7 +62,7 @@
 # own in `dependencies`. Each one's binding Secret is mounted at
 # /bindings/<name> in servicebinding.io's file layout, or at its `mount`.
 # The instance's `env` holds its variables: each value is text, where
-# ${{ deps.<name>.<key> }} reads an output of a resource it uses. Every
+# {{ "${{" }} deps.<name>.<key> }} reads an output of a resource it uses. Every
 # value lands in the app's env Secret, `<app>-webapp-env`, which the app
 # loads. The pod template carries a digest of the values, so a change to
 # one, such as a rotated password, rolls the app out, and a change to an
@@ -38,29 +74,44 @@
 # volume, which one node mounts at a time, it runs one pod, or none with
 # `replicas: 0`, and rolls out with Recreate, and its condition
 # SingleWriter says so; otherwise it rolls out with Kubernetes' default
-# rolling update.
+# rolling update. A pod that mounts a volume runs with the group 1000 as
+# its fsGroup: Kubernetes gives each volume that supports it to that group,
+# writable by it, and runs the app's processes in it, so an image whose
+# user is not root writes to a new volume.
 #
 # Kubernetes checks the app over TCP on its port, or over HTTP at
 # `healthCheck.path`: it sends no traffic to a pod that fails the check,
 # and restarts one that keeps failing it after it started.
 #
-# The app answers HTTPS at <app>.<namespace>.apps.localhost, through an
-# Ingress the cluster's default ingress controller serves, with a
-# certificate cert-manager issues from the ClusterIssuer `apps`, which the
-# Ingress names in cert-manager's annotation. Each of the app's `domains`
-# gets an Ingress of its own, whose certificate comes from the ClusterIssuer
-# `custom-domains` over HTTP-01 once the domain's DNS record points at the
-# app's host. The app's URL is its output `url`, and the records to create
-# its output `dnsRecords`.
+# The app answers at <app>.<namespace>.<domain>, under the chart's value
+# `webapp.domain`, through an Ingress of the class
+# `webapp.ingressClassName`, or of the cluster's default class when that is
+# empty, and each of the app's `domains` through an Ingress of its own. With
+# the chart's value `webapp.tls`, true by default, each host answers HTTPS,
+# with the certificate of a cert-manager Certificate: the app's own,
+# `<app>-cert`, from the ClusterIssuer `webapp.issuer`, and each domain's,
+# `<app>-domain-<domain>-cert`, from the ClusterIssuer
+# `webapp.customDomainsIssuer` over HTTP-01 once the domain's DNS record
+# points at the app's host. With `webapp.tls: false`, for a cluster without
+# cert-manager, the hosts answer plain HTTP and the template needs no
+# cert-manager. The app's URL is its output `url`, and the records to
+# create its output `dnsRecords`.
 #
-# This template is a reference: adapt it to your cluster. To expose apps
-# under your own domain, edit `apps.localhost` in both hosts of the
-# Ingress `ingress` below; to take certificates from other issuers, edit
-# the two `cert-manager.io/cluster-issuer` annotations; to use an ingress class
-# other than the cluster's default, add `ingressClassName: <class>` to
-# the Ingress's spec. A cluster without Ingress, such as one on the
-# Gateway API, or without cert-manager, replaces these manifests with its
-# own.
+# The app's own Ingress carries the instance's `ingressAnnotations`, for
+# tools that read an Ingress's annotations, such as a dashboard that lists
+# apps. Each key starts with one of the prefixes of the chart's value
+# `webapp.ingressAnnotationPrefixes`, none by default: an annotation can
+# change how the ingress controller serves the app, so the cluster's
+# operators pick which ones its users may set. An app with a key without
+# one is refused, naming the prefixes, and a key a narrower list leaves
+# out is dropped.
+#
+# An app of a version before 1.5.0 had its certificate from cert-manager's
+# annotation on its Ingress: cert-manager's Certificate of that, `<app>-tls`,
+# stays, owned by the Ingress, until it is deleted.
+#
+# This template is a reference: a cluster without Ingress, such as one on
+# the Gateway API, replaces these manifests with its own.
 apiVersion: appbahn.cloud/v1alpha1
 kind: ResourceTemplate
 metadata:
@@ -71,7 +122,13 @@ spec:
     kind: WebApp
     plural: webapps
     version: v1
-  templateVersion: 1.3.0
+  templateVersion: 1.5.0
+  {{- if $tls }}
+  requiredCRDs:
+    - apiVersion: cert-manager.io/v1
+      kind: Certificate
+  installHint: "Install cert-manager and its ClusterIssuers for the apps' hosts and custom domains, or install the catalog's chart with webapp.tls: false for plain HTTP: https://cert-manager.io/docs/installation/"
+  {{- end }}
   parameters:
     type: object
     required: [source]
@@ -130,6 +187,43 @@ spec:
                 minLength: 1
                 maxLength: 1024
                 default: "."
+              buildResources:
+                description: "The CPU and memory requests and limits of each build, as GitImage's build.resources holds them; without them, GitImage's defaults. A change applies from the next build."
+                type: object
+                properties:
+                  requests:
+                    description: What each build is guaranteed.
+                    type: object
+                    properties:
+                      cpu:
+                        description: CPU, such as 2.
+                        type: string
+                        pattern: "^[0-9]+(\\.[0-9]+)?m?$"
+                        maxLength: 16
+                      memory:
+                        description: Memory, such as 2Gi.
+                        type: string
+                        pattern: "^[0-9]+(Ki|Mi|Gi)$"
+                        maxLength: 16
+                  limits:
+                    description: The most each build may use. A build using more memory fails; one using more CPU is slowed down.
+                    type: object
+                    properties:
+                      cpu:
+                        description: CPU, such as 4.
+                        type: string
+                        pattern: "^[0-9]+(\\.[0-9]+)?m?$"
+                        maxLength: 16
+                      memory:
+                        description: Memory, such as 6Gi.
+                        type: string
+                        pattern: "^[0-9]+(Ki|Mi|Gi)$"
+                        maxLength: 16
+                x-kubernetes-validations:
+                  - rule: "!has(self.requests) || !has(self.limits) || !has(self.requests.cpu) || !has(self.limits.cpu) || quantity(self.requests.cpu).compareTo(quantity(self.limits.cpu)) <= 0"
+                    message: "source.git.buildResources.requests.cpu may not be above its limits.cpu"
+                  - rule: "!has(self.requests) || !has(self.limits) || !has(self.requests.memory) || !has(self.limits.memory) || quantity(self.requests.memory).compareTo(quantity(self.limits.memory)) <= 0"
+                    message: "source.git.buildResources.requests.memory may not be above its limits.memory"
             # The password and the identity are not in the app's spec, so
             # AppBahn checks these rules when the app renders.
             x-kubernetes-validations:
@@ -163,7 +257,7 @@ spec:
             pattern: "^/"
             maxLength: 1024
       env:
-        description: "The app's environment variables, by name. A value is text, where ${{ deps.<name>.<key> }} reads an output of a resource in dependencies, such as DATABASE_URL: ${{ deps.db.uri }}, and $${{ writes a literal ${{. Every value lands in the app's env Secret."
+        description: "The app's environment variables, by name. A value is text, where {{ "${{" }} deps.<name>.<key> }} reads an output of a resource in dependencies, such as DATABASE_URL: {{ "${{" }} deps.db.uri }}, and ${{ "${{" }} writes a literal {{ "${{" }}. Every value lands in the app's env Secret."
         type: object
         additionalProperties:
           type: string
@@ -221,8 +315,21 @@ spec:
             message: "resources.requests.cpu may not be above resources.limits.cpu"
           - rule: "!has(self.requests) || !has(self.limits) || !has(self.requests.memory) || !has(self.limits.memory) || quantity(self.requests.memory).compareTo(quantity(self.limits.memory)) <= 0"
             message: "resources.requests.memory may not be above resources.limits.memory"
+      ingressAnnotations:
+        description: {{ printf "Annotations of the app's own Ingress, for tools that read them, such as a dashboard that lists apps. Each key starts with a prefix this cluster allows: %s." (ternary "none, so it takes none" (join ", " $prefixes) (empty $prefixes)) | toJson }}
+        type: object
+        additionalProperties:
+          type: string
+          maxLength: 4096
+        maxProperties: 64
+        default: {}
+        x-kubernetes-validations:
+          - rule: {{ printf "self.all(k, %s.exists(p, k.startsWith(p)))" (toJson $prefixes) | toJson }}
+            # A message that read the keys would cost the API server more
+            # than it allows a rule: keys have no length limit.
+            message: {{ printf "each key of ingressAnnotations starts with a prefix this cluster allows: %s" (ternary "none, so it takes none" (join ", " $prefixes) (empty $prefixes)) | toJson }}
       domains:
-        description: "Custom domains the app answers at, such as shop.example.com. Each needs a DNS record pointing at the app's own host, which the output dnsRecords names, and gets a certificate over HTTP-01 once the record resolves."
+        description: {{ printf "Custom domains the app answers at, such as shop.example.com. Each needs a DNS record pointing at the app's own host, which the output dnsRecords names%s." (ternary ", and gets a certificate over HTTP-01 once the record resolves" ", and answers plain HTTP" $tls) | toJson }}
         type: array
         maxItems: 16
         x-kubernetes-list-type: set
@@ -232,7 +339,7 @@ spec:
           pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$"
         default: []
       mounts:
-        description: "The volumes the app mounts: each the name of a volume in the app's namespace, a resource of the contract volume/v1 such as a Volume, and the absolute path the app finds it at, read-only with readOnly: true. While the app mounts a ReadWriteOnce volume, it runs one pod at a time."
+        description: "The volumes the app mounts: each the name of a volume in the app's namespace, a resource of the contract volume/v1 such as a Volume, and the absolute path the app finds it at, read-only with readOnly: true. While the app mounts a ReadWriteOnce volume, it runs one pod at a time. The app's processes are in the group 1000, which may write to each volume."
         type: array
         maxItems: 16
         items:
@@ -322,6 +429,7 @@ spec:
               : optional.none()}
           build:
             context: ${params.source.git.path}
+            resources: ${params.source.git.?buildResources}
     - id: app
       template:
         apiVersion: apps/v1
@@ -361,15 +469,26 @@ spec:
               annotations:
                 appbahn.cloud/env-hash: ${digest(expand(params.env))}
                 # Built from Git, the container runs the GitImage's image:
-                # GitImage holds the pods until one exists, gives each pod
-                # its digest, and rolls the app out on each new one.
+                # GitImage holds the pods until one exists and gives each
+                # pod its digest. The commit and the digest are those of
+                # the GitImage's status, as GitImage pins them.
                 gitimage.dev/image.app: >-
                   ${has(params.source.git) ? optional.of(resource.metadata.name) : optional.none()}
+                gitimage.dev/revision.app: ${gitImage.?git.?status.?revision}
+                gitimage.dev/digest.app: >-
+                  ${gitImage.?git.?status.?image.hasValue()
+                    ? optional.of(gitImage.git.status.image.split('@')[1])
+                    : optional.none()}
             spec:
               enableServiceLinks: false
               containers:
                 - name: app
-                  image: "${has(params.source.git) ? 'placeholder' : params.source.image}"
+                  # Until the first build, a placeholder GitImage replaces
+                  # in each pod.
+                  image: >-
+                    ${has(params.source.git)
+                      ? gitImage.?git.?status.?image.orValue('placeholder')
+                      : params.source.image}
                   ports:
                     - name: http
                       containerPort: ${params.port}
@@ -426,6 +545,13 @@ spec:
                       + params.mounts.map(m, m.readOnly
                         ? {'name': 'volume-' + m.volume, 'mountPath': m.path, 'readOnly': true}
                         : {'name': 'volume-' + m.volume, 'mountPath': m.path})}
+              # With a volume, the volumes' group: Kubernetes makes each
+              # volume the group's, when its root is not yet, and adds the
+              # group to the app's processes, whatever user the image runs as.
+              securityContext: >-
+                ${refs['volume/v1'].size() > 0
+                  ? optional.of({'fsGroup': 1000, 'fsGroupChangePolicy': 'OnRootMismatch'})
+                  : optional.none()}
               # Each binding Secret, and the claim of each volume mounted.
               volumes: >-
                 ${deps.map(n, {'name': 'binding-' + n, 'secret': {'secretName': deps[n].bindingSecret}})
@@ -444,19 +570,24 @@ spec:
             - name: http
               port: 80
               targetPort: http
-    # The app's own host, <app>.<namespace>.apps.localhost: edit the domain
-    # in both hosts, and the issuer in the annotation.
+    # The app's own host, <app>.<namespace>.<domain>.
     - id: ingress
       template:
         apiVersion: networking.k8s.io/v1
         kind: Ingress
         metadata:
           name: ${resource.metadata.name}
-          annotations:
-            cert-manager.io/cluster-issuer: apps
+          # The instance's annotations whose keys start with an allowed
+          # prefix.
+          annotations: >-
+            ${params.ingressAnnotations.transformMap(k, v,
+                {{ toJson $prefixes }}.exists(p, k.startsWith(p)), v)}
         spec:
+          {{- with .Values.webapp.ingressClassName }}
+          ingressClassName: {{ . | toJson }}
+          {{- end }}
           rules:
-            - host: ${resource.metadata.name}.${service.metadata.namespace}.apps.localhost
+            - host: ${resource.metadata.name}.${service.metadata.namespace}.{{ .Values.webapp.domain }}
               http:
                 paths:
                   - path: /
@@ -466,12 +597,30 @@ spec:
                         name: ${service.metadata.name}
                         port:
                           name: http
+          {{- if $tls }}
           tls:
             - hosts:
-                - ${resource.metadata.name}.${service.metadata.namespace}.apps.localhost
-              secretName: ${resource.metadata.name}-tls
-    # Each custom domain, with a certificate over HTTP-01: edit the issuer
-    # in the annotation.
+                - ${resource.metadata.name}.${service.metadata.namespace}.{{ .Values.webapp.domain }}
+              secretName: ${resource.metadata.name}-cert
+          {{- end }}
+    {{- if $tls }}
+    # The certificate of the app's own host.
+    - id: certificate
+      template:
+        apiVersion: cert-manager.io/v1
+        kind: Certificate
+        metadata:
+          name: ${resource.metadata.name}-cert
+        spec:
+          secretName: ${resource.metadata.name}-cert
+          dnsNames:
+            - ${resource.metadata.name}.${service.metadata.namespace}.{{ .Values.webapp.domain }}
+          issuerRef:
+            group: cert-manager.io
+            kind: ClusterIssuer
+            name: {{ .Values.webapp.issuer | toJson }}
+    {{- end }}
+    # Each custom domain.
     - id: domains
       forEach: ${params.domains}
       key: ${each}
@@ -480,9 +629,10 @@ spec:
         kind: Ingress
         metadata:
           name: ${resource.metadata.name}-domain-${each}
-          annotations:
-            cert-manager.io/cluster-issuer: custom-domains
         spec:
+          {{- with .Values.webapp.ingressClassName }}
+          ingressClassName: {{ . | toJson }}
+          {{- end }}
           rules:
             - host: ${each}
               http:
@@ -494,16 +644,38 @@ spec:
                         name: ${service.metadata.name}
                         port:
                           name: http
+          {{- if $tls }}
           tls:
             - hosts:
                 - ${each}
-              secretName: ${resource.metadata.name}-domain-${each}-tls
+              secretName: ${resource.metadata.name}-domain-${each}-cert
+          {{- end }}
+    {{- if $tls }}
+    # The certificate of each custom domain, which the ClusterIssuer of
+    # custom domains issues over HTTP-01.
+    - id: domainCertificates
+      forEach: ${params.domains}
+      key: ${each}
+      template:
+        apiVersion: cert-manager.io/v1
+        kind: Certificate
+        metadata:
+          name: ${resource.metadata.name}-domain-${each}-cert
+        spec:
+          secretName: ${resource.metadata.name}-domain-${each}-cert
+          dnsNames:
+            - ${each}
+          issuerRef:
+            group: cert-manager.io
+            kind: ClusterIssuer
+            name: {{ .Values.webapp.customDomainsIssuer | toJson }}
+    {{- end }}
   # The app's URL, and the DNS record each custom domain needs: a CNAME to
   # the app's own host; the image it runs, and built from Git, its
   # repository and the commit GitImage last rolled the app out to, which
   # GitImage writes on the pod template with the image's digest.
   outputs:
-    url: https://${ingress.spec.rules[0].host}
+    url: {{ ternary "https" "http" $tls }}://${ingress.spec.rules[0].host}
     dnsRecords: >-
       ${params.domains.map(d, d + ' CNAME ' + ingress.spec.rules[0].host).join(', ')}
     image: >-
@@ -555,3 +727,29 @@ spec:
       && app.?status.?updatedReplicas.orValue(0) == app.spec.replicas
       && app.?status.?availableReplicas.orValue(0) == app.spec.replicas
       && app.?status.?replicas.orValue(0) == app.spec.replicas}
+  ui:
+    title: Web app
+    description: An app from an image, or built from a Git repository, served at a URL
+    icon: app
+    category: app
+    groups:
+      - title: Source
+        fields: [source]
+      - title: Network
+        fields: [port, domains, healthCheck]
+      - title: Environment
+        fields: [env]
+      - title: Storage
+        fields: [mounts]
+      - title: Scale
+        fields: [size, replicas]
+      - title: Advanced
+        fields: [resources]
+        collapsed: true
+    outputs:
+      url: { label: URL, order: 1, copy: true, link: true }
+      dnsRecords: { label: DNS records, order: 2, copy: true }
+      image: { label: Image, order: 3, copy: true }
+      repository: { label: Repository, order: 4, copy: true }
+      commit: { label: Commit, order: 5, copy: true }
+{{- end }}

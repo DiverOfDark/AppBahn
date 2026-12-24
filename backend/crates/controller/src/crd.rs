@@ -1,7 +1,8 @@
 //! The CRD a template generates: one namespaced kind whose spec is the
 //! template's parameters plus the fields the platform reserves, among them
 //! `dependencies` with a field per slot, with the status every generated
-//! kind shares.
+//! kind shares, and the printer columns of every kind with the template's
+//! own between Ready and Age.
 
 use appbahn_api::{
     CATEGORY, GENERATED_FROM, MANAGED_BY, MANAGER, ResourceTemplateSpec, generated_status_schema,
@@ -39,6 +40,21 @@ pub fn generated(
     parameters: &Value,
 ) -> CustomResourceDefinition {
     let crd = &spec.crd;
+    let mut columns = vec![
+        json!({"name": "Template", "type": "string", "jsonPath": ".status.template"}),
+        json!({"name": "Version", "type": "string", "jsonPath": ".status.templateVersion"}),
+        json!({"name": "Ready", "type": "string", "jsonPath": ".status.conditions[?(@.type==\"Ready\")].status"}),
+    ];
+    for column in spec.ui.iter().flat_map(|ui| &ui.columns) {
+        // The check accepted only columns of one plain parameter.
+        if let (Some(path), Ok(type_)) = (
+            column.json_path(),
+            appbahn_template::hints::column_type(column, parameters),
+        ) {
+            columns.push(json!({"name": column.name.trim(), "type": type_, "jsonPath": path}));
+        }
+    }
+    columns.push(json!({"name": "Age", "type": "date", "jsonPath": ".metadata.creationTimestamp"}));
     let value = json!({
         "apiVersion": "apiextensions.k8s.io/v1",
         "kind": "CustomResourceDefinition",
@@ -66,12 +82,7 @@ pub fn generated(
                 "served": true,
                 "storage": true,
                 "subresources": {"status": {}},
-                "additionalPrinterColumns": [
-                    {"name": "Template", "type": "string", "jsonPath": ".status.template"},
-                    {"name": "Version", "type": "string", "jsonPath": ".status.templateVersion"},
-                    {"name": "Ready", "type": "string", "jsonPath": ".status.conditions[?(@.type==\"Ready\")].status"},
-                    {"name": "Age", "type": "date", "jsonPath": ".metadata.creationTimestamp"},
-                ],
+                "additionalPrinterColumns": columns,
                 "schema": {"openAPIV3Schema": {
                     "type": "object",
                     "description": format!("An instance of the template {name}."),
@@ -135,6 +146,7 @@ mod tests {
             ready_when: None,
             provides: Vec::new(),
             outputs: Default::default(),
+            outputs_from: None,
             conditions: Default::default(),
             requires: Default::default(),
             restore_from: Vec::new(),
@@ -190,6 +202,63 @@ mod tests {
             schema["openAPIV3Schema"]["x-kubernetes-validations"][0]["rule"],
             "self.metadata.name.size() <= 63"
         );
+    }
+
+    #[test]
+    fn the_template_s_columns_are_printer_columns_between_ready_and_age() {
+        let parameters = json!({"type": "object", "properties": {
+            "size": {"type": "string"},
+            "replicas": {"type": "integer"},
+            "backup": {"type": "object", "properties": {"enabled": {"type": "boolean"}}},
+        }});
+        let mut template = spec();
+        template.ui = Some(
+            serde_json::from_value(json!({"columns": [
+                {"name": "Size", "value": "${params.size}"},
+                {"name": "Replicas", "value": "${params.replicas}"},
+                {"name": "Backups", "value": "${params.backup.enabled}"},
+            ]}))
+            .expect("hints"),
+        );
+        let crd = serde_json::to_value(generated("store", &template, &parameters)).expect("json");
+        let columns = &crd["spec"]["versions"][0]["additionalPrinterColumns"];
+        let names: Vec<_> = columns
+            .as_array()
+            .expect("columns")
+            .iter()
+            .map(|c| c["name"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Template", "Version", "Ready", "Size", "Replicas", "Backups", "Age"
+            ]
+        );
+        assert_eq!(
+            columns[3],
+            json!({"name": "Size", "type": "string", "jsonPath": ".spec.size"})
+        );
+        assert_eq!(
+            columns[4],
+            json!({"name": "Replicas", "type": "integer", "jsonPath": ".spec.replicas"})
+        );
+        assert_eq!(
+            columns[5],
+            json!({"name": "Backups", "type": "boolean", "jsonPath": ".spec.backup.enabled"})
+        );
+
+        // Changing the columns is drift the controller corrects.
+        let before = generated("store", &template, &parameters).spec;
+        template.ui = Some(
+            serde_json::from_value(json!({"columns": [
+                {"name": "Size", "value": "${params.size}"},
+            ]}))
+            .expect("hints"),
+        );
+        assert!(drifted(
+            &before,
+            &generated("store", &template, &parameters).spec
+        ));
     }
 
     #[test]

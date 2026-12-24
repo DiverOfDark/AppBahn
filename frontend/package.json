@@ -20,7 +20,11 @@
   },
   "dependencies": {
     "@appbahn/design": "workspace:*",
-    "@lucide/svelte": "1.87.0",
+    "@codemirror/autocomplete": "6.20.4",
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.4",
+    "@lucide/svelte": "1.89.0",
     "openapi-fetch": "0.17.0"
   }
 }

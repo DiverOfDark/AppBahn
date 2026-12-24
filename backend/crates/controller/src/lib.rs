@@ -22,6 +22,7 @@ pub mod reconcile;
 pub mod requirements;
 pub mod sharing;
 pub mod volumes;
+pub(crate) mod watching;
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -87,6 +88,22 @@ fn retry_from(value: Option<&str>) -> Option<Duration> {
     let seconds: f64 = value.parse().ok()?;
     (seconds.is_finite() && seconds > 0.0 && seconds <= 3600.0)
         .then(|| Duration::from_secs_f64(seconds))
+}
+
+/// Whether a write failed because another writer changed the object first:
+/// routine, and retried at once.
+fn lost_race(error: &kube::Error) -> bool {
+    matches!(error, kube::Error::Api(s) if s.code == 409)
+}
+
+/// Logs a reconcile that failed and is retried: a warning, unless it only
+/// lost a race with another writer.
+fn log_retry(error: &kube::Error, what: &str) {
+    if lost_race(error) {
+        tracing::debug!(%error, "{what}");
+    } else {
+        tracing::warn!(%error, "{what}");
+    }
 }
 
 /// The cluster-wide objects the controller needs before it runs: the CRDs of

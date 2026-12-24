@@ -414,28 +414,23 @@ impl Run<'_> {
     }
 
     /// The outputs in the binding Secret `name` of a resource that provides
-    /// `contract`, if the cluster has it, with the values the contract marks
-    /// secret masked unless they are asked for.
+    /// `contract`, if the cluster has it, with the values the contract
+    /// marks secret, or does not define, masked unless they are asked for.
     async fn binding(
         &self,
         name: &str,
         contract: Option<&ContractRef>,
     ) -> Result<Option<BTreeMap<String, String>>, String> {
-        let secret: BTreeSet<&str> = match (contract, self.show_secrets) {
-            (Some(contract), false) => self
-                .contracts
-                .get(&contract.object_name())
-                .into_iter()
-                .flat_map(|c| c.keys.iter().filter(|k| k.secret))
-                .map(|k| k.name.as_str())
-                .collect(),
-            _ => BTreeSet::new(),
+        let keys = contract.and_then(|c| self.contracts.get(&c.object_name()));
+        let shown = |key: &str| {
+            self.show_secrets
+                || keys.is_some_and(|c| c.keys.iter().any(|k| k.name == key && !k.secret))
         };
         Ok(self.secret(name).await?.map(|found| {
             let mut keys = secret_keys(&found);
             keys.remove("type");
             for (key, value) in &mut keys {
-                if secret.contains(key.as_str()) {
+                if !shown(key) {
                     MASKED.clone_into(value);
                 }
             }
@@ -569,7 +564,7 @@ impl Run<'_> {
                 && let Some(data) = object["data"].as_object_mut()
             {
                 for (key, value) in data.iter_mut() {
-                    if secret.contains(key) {
+                    if secret.contains(key) || renderer.is_unlisted_output(key) {
                         *value = json!(MASKED);
                     }
                 }

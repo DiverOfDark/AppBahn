@@ -2,7 +2,7 @@
   The workloads of an instance, one card each: its kind, name and health,
   the object that owns it when the instance did not render it, and what it
   says about itself, such as its image, its replicas or its URLs with their
-  certificates. The backend decides what each kind shows; this view knows
+  certificates, and what a fact's state says about itself, under it. The backend decides what each kind shows; this view knows
   no kind.
 -->
 <script lang="ts">
@@ -58,12 +58,17 @@
                   {/if}
                 </span>
                 {#if f.state}
-                  <span class="state" title={f.state.message || undefined}>
+                  <span class="state">
                     <Status status={signal[f.state.health]} />
                     <span class="text-secondary note">{f.state.text}</span>
                   </span>
                 {/if}
               </dd>
+              {#if f.state?.message}
+                <dd class="text-secondary note state-message">
+                  {f.state.message}
+                </dd>
+              {/if}
             </div>
           {/each}
         </dl>
@@ -135,7 +140,6 @@
   dl > div {
     display: flex;
     flex-direction: column;
-    gap: 2px;
   }
 
   dd {

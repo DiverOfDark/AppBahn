@@ -2,7 +2,8 @@
 //! namespaces, templates, CRDs, the instances of generated kinds, the grants
 //! and claims that share them, the workloads they render or own, with the
 //! ReplicaSets and the kinds templates observe between them, and
-//! cert-manager's Certificates, and asks the cluster what a person may do.
+//! cert-manager's Certificates, and the events of all of them, and asks the
+//! cluster what a person may do.
 //! It never reads Secrets and changes nothing; every change runs as the
 //! signed-in person.
 
@@ -57,7 +58,7 @@ pub fn manifests(namespace: &str) -> Vec<Value> {
         );
     }
     rules.extend([
-        json!({"apiGroups": [""], "resources": ["namespaces"], "verbs": ["get", "list", "watch"]}),
+        json!({"apiGroups": [""], "resources": ["namespaces", "events"], "verbs": ["get", "list", "watch"]}),
         json!({"apiGroups": ["apiextensions.k8s.io"], "resources": ["customresourcedefinitions"], "verbs": ["get", "list", "watch"]}),
         json!({"apiGroups": ["authorization.k8s.io"], "resources": ["subjectaccessreviews"], "verbs": ["create"]}),
     ]);

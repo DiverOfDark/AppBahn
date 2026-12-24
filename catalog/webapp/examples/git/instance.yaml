@@ -1,6 +1,7 @@
 # A WebApp GitImage builds from its repository, with its database: it runs
 # the image GitImage last rolled it out to, of the branch main. The
-# repository is on a Git server in the cluster.
+# repository is on a Git server in the cluster. Each build is guaranteed
+# one CPU and 1Gi of memory.
 apiVersion: templates.appbahn.cloud/v1
 kind: WebApp
 metadata:
@@ -10,6 +11,8 @@ spec:
   source:
     git:
       url: http://gitea.git.svc:3000/e2e/shop.git
+      buildResources:
+        requests: { cpu: "1", memory: 1Gi }
   env:
     DATABASE_URL: ${{ deps.db.uri }}
   dependencies:

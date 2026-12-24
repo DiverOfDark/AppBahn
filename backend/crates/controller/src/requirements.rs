@@ -15,6 +15,8 @@ use kube::runtime::{WatchStreamExt, watcher};
 use kube::{Api, Client, ResourceExt};
 use tokio::sync::{mpsc, watch};
 
+use crate::watching::Failures;
+
 /// A kind a CRD serves: its group, version and kind.
 pub type Served = (String, String, String);
 
@@ -58,8 +60,12 @@ impl Installed {
         tokio::spawn(async move {
             let mut events = std::pin::pin!(events);
             let mut by_crd: HashMap<String, Vec<Served>> = HashMap::new();
+            let mut failures = Failures::new("watching CRDs");
             let mut listing: HashMap<String, Vec<Served>> = HashMap::new();
             while let Some(event) = events.next().await {
+                if event.is_ok() {
+                    failures.worked();
+                }
                 match event {
                     // A (re)list: the set changes once it is all in.
                     Ok(watcher::Event::Init) => {
@@ -78,7 +84,7 @@ impl Installed {
                         by_crd.remove(&crd.name_any());
                     }
                     Err(error) => {
-                        tracing::warn!(%error, "watching CRDs failed");
+                        failures.failed(&error);
                         continue;
                     }
                 }

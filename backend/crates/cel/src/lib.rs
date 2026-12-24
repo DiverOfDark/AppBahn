@@ -45,17 +45,26 @@
 #![deny(missing_docs)]
 
 mod bridge;
+mod complete;
 mod env;
 mod error;
+pub mod expansion;
+mod functions;
 mod k8s;
 mod library;
+mod reads;
 mod types;
 mod value;
 
+pub use cel_core::time::{ZoneOffsets, set_zone_offsets};
+pub use complete::{
+    Mark, MarkKind, Meaning, Suggestion, SuggestionKind, Suggestions, marks, meaning, suggest,
+};
 pub use env::{
     Bindings, DEFAULT_WORK_BUDGET, Env, Function, MAX_EXPRESSION_LENGTH, MAX_NESTING,
     MAX_RANDOM_LENGTH, Program, Random, free_variables,
 };
 pub use error::{CompileError, EnvError, EvalError, Issue, ValueError};
+pub use reads::{Read, reads, reads_past_keys, skip_quoted};
 pub use types::{ObjectType, Type, crd_schema};
 pub use value::{Duration, Key, ObjectValue, Opaque, Timestamp, Value};

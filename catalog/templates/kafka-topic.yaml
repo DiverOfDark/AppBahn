@@ -1,3 +1,5 @@
+{{- if include "appbahn-templates.on" (list .Values.templates "kafka-topic") }}
+---
 # A topic on a Kafka cluster that Strimzi runs: one `KafkaTopic` per
 # instance, on the cluster that fills the slot `cluster`, and the topic's
 # name with the cluster's address and CA certificate in a binding Secret
@@ -67,3 +69,13 @@ spec:
     bootstrap: ${deps.cluster.outputs.bootstrap}
     topic: ${topic.status.topicName}
     ca.crt: ${deps.cluster.outputs['ca.crt']}
+  ui:
+    title: Kafka topic
+    description: A topic on a Kafka cluster
+    icon: stream
+    category: messaging
+    outputs:
+      topic: { label: Topic, order: 1, copy: true }
+      bootstrap: { label: Bootstrap servers, order: 2, copy: true }
+      ca.crt: { label: CA certificate, order: 3, masked: true, copy: true }
+{{- end }}

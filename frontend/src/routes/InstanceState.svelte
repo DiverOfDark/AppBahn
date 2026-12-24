@@ -3,18 +3,11 @@
   ready: Rendered, Waiting or Failed.
 -->
 <script lang="ts">
-  import { Status, type StatusKind } from "@appbahn/design";
+  import { Status } from "@appbahn/design";
   import type { InstanceState } from "../lib/api";
+  import { stateSignal as signal } from "../lib/health";
 
   let { state }: { state: InstanceState } = $props();
-
-  const signal: Record<InstanceState, StatusKind> = {
-    ready: "ready",
-    rendered: "pending",
-    waiting: "pending",
-    failed: "error",
-    pending: "pending",
-  };
 
   const step: Record<InstanceState, string> = {
     ready: "",

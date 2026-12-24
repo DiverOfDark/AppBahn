@@ -9,7 +9,7 @@
 </script>
 
 <section class="empty">
-  <h1>{title}</h1>
+  <h2>{title}</h2>
   <p class="text-secondary">{@render children()}</p>
 </section>
 
@@ -26,7 +26,14 @@
     text-align: center;
   }
 
-  h1 {
+  /* A centred line holds no wider than the box: a long name, such as a
+     permission in code, wraps anywhere rather than push the page wider. */
+  p {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  h2 {
     font-size: var(--text-md);
     font-weight: 600;
     letter-spacing: 0;

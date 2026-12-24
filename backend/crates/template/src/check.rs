@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use appbahn_api::{
-    ANY_SLOT, ContractRef, ContractSpec, CrdIdentity, GROUP, Manifest, RESERVED_FIELDS,
+    ANY_SLOT, ContractRef, ContractSpec, CrdIdentity, GROUP, Manifest, RBAC_GROUP, RESERVED_FIELDS,
     ResourceTemplateSpec, is_dns_label, is_version,
 };
 use appbahn_cel::{Env, Program, Type};
@@ -336,9 +336,6 @@ fn check_requirements(spec: &ResourceTemplateSpec) -> Result<(), Rejection> {
     }
     Ok(())
 }
-
-/// The group of RBAC's kinds: reading them is not the UI's business.
-const RBAC_GROUP: &str = "rbac.authorization.k8s.io";
 
 /// Checks `observes`: each entry names a kind of a named group, once, and
 /// no kind the UI may not read.
@@ -798,7 +795,7 @@ pub(crate) fn check_requires<'c>(
     // A read of `refs` names a contract a parameter references, and a key
     // it defines.
     let check_refs = |place: &str, expr: &str, at: &Vec<Step>| {
-        for read in secrets::reads_past_keys(expr) {
+        for read in appbahn_cel::reads_past_keys(expr) {
             if read.root != REFS {
                 continue;
             }
@@ -832,7 +829,7 @@ pub(crate) fn check_requires<'c>(
     };
     let check_expr = |place: &str, expr: &str, each: Option<&str>, at: Vec<Step>| {
         check_refs(place, expr, &at)?;
-        for (root, path) in secrets::reads(expr) {
+        for (root, path) in appbahn_cel::reads(expr) {
             let named = match (root, each) {
                 (DEPS, _) => key_of(&path),
                 ("each", Some(slot)) => match path.as_slice() {
@@ -875,6 +872,11 @@ pub(crate) fn check_requires<'c>(
             check_expr(&format!("output {key:?}"), expr, None, at!["outputs", key])?;
         }
     }
+    if let Some(text) = &spec.outputs_from {
+        for expr in expressions(text).unwrap_or_default() {
+            check_expr(OUTPUTS_FROM, expr, None, at![OUTPUTS_FROM])?;
+        }
+    }
     if let Some(ready) = &spec.ready_when {
         for expr in expressions(ready).unwrap_or_default() {
             check_expr("readyWhen", expr, None, at!["readyWhen"])?;
@@ -913,7 +915,7 @@ pub(crate) fn check_requires<'c>(
             None => format!("the outputs of refs[{contract:?}]"),
         })
     };
-    let secret_reached = |each: Option<&str>, read: &secrets::Read| {
+    let secret_reached = |each: Option<&str>, read: &appbahn_cel::Read| {
         slots::reached(&spec.requires, each, read)
             .into_iter()
             .find_map(|(slot, key)| secret(&slot, key.as_ref()))
@@ -923,13 +925,13 @@ pub(crate) fn check_requires<'c>(
                     .find_map(|(contract, key)| secret_ref(&contract, key.as_ref()))
             })
     };
-    let secret_read = |manifest: &Manifest, read: &secrets::Read| {
+    let secret_read = |manifest: &Manifest, read: &appbahn_cel::Read| {
         secret_reached(slot_of(manifest).as_deref(), read)
     };
     secrets::check_reads(spec, secret_read)?;
     for (type_, text) in &spec.conditions {
         for expr in expressions(text).unwrap_or_default() {
-            let read = secrets::reads_past_keys(expr);
+            let read = appbahn_cel::reads_past_keys(expr);
             if let Some(source) = read.iter().find_map(|r| secret_reached(None, r)) {
                 return Err(Rejection::new(
                     reason::SECRET_OUTSIDE_SECRET,
@@ -947,7 +949,7 @@ pub(crate) fn check_requires<'c>(
             continue;
         };
         for expr in expressions(key).unwrap_or_default() {
-            let read = secrets::reads_past_keys(expr);
+            let read = appbahn_cel::reads_past_keys(expr);
             if let Some(source) = read.iter().find_map(|r| secret_read(manifest, r)) {
                 return Err(Rejection::new(
                     reason::SECRET_OUTSIDE_SECRET,
@@ -1127,7 +1129,41 @@ fn check_outputs(spec: &ResourceTemplateSpec, parameters: &Value) -> Result<(), 
             }
         }
     }
+    if let Some(text) = &spec.outputs_from {
+        check_outputs_from(&vars, text)?;
+    }
     Ok(())
+}
+
+/// The field whose expression gives outputs the template cannot list.
+pub(crate) const OUTPUTS_FROM: &str = "outputsFrom";
+
+/// Checks `outputsFrom`: one expression, `${…}`, that draws no random
+/// value and gives a map from text to text, numbers or bools.
+fn check_outputs_from(vars: &Variables, text: &str) -> Result<(), Rejection> {
+    let invalid = |m: String| Rejection::new(reason::INVALID_OUTPUT, m).at(at![OUTPUTS_FROM]);
+    let expr = one_expression(text, OUTPUTS_FROM).map_err(invalid)?;
+    if is_call(expr, RANDOM_FUNCTION) {
+        return Err(invalid(format!(
+            "{OUTPUTS_FROM} calls {RANDOM_FUNCTION}(): {KEPT}; outputs must give the same value on every render"
+        )));
+    }
+    let ty = compile(&vars.env, OUTPUTS_FROM, expr).map_err(|r| r.at(at![OUTPUTS_FROM]))?;
+    let text_like = |t: &Type| {
+        matches!(
+            t,
+            Type::String | Type::Int | Type::Uint | Type::Double | Type::Bool | Type::Dyn
+        )
+    };
+    match &ty {
+        Type::Dyn => Ok(()),
+        Type::Map(key, value) if matches!(**key, Type::String | Type::Dyn) && text_like(value) => {
+            Ok(())
+        }
+        _ => Err(invalid(format!(
+            "{OUTPUTS_FROM} is of type {ty}; it gives a map from each output's key to its text"
+        ))),
+    }
 }
 
 /// Why a condition reads no secret value.
@@ -1540,6 +1576,11 @@ fn check_included(spec: &ResourceTemplateSpec) -> Result<(), Rejection> {
             spec.outputs
                 .iter()
                 .map(|(k, t)| (format!("output {k:?}"), t, at!["outputs", k])),
+        )
+        .chain(
+            spec.outputs_from
+                .iter()
+                .map(|t| (OUTPUTS_FROM.to_owned(), t, at![OUTPUTS_FROM])),
         );
     for (place, text, at) in texts {
         for expr in expressions(text).unwrap_or_default() {
@@ -1627,7 +1668,7 @@ fn lexical_roots(expr: &str) -> BTreeSet<&str> {
         let b = bytes[i];
         match b {
             b'\'' | b'"' => {
-                i = secrets::skip_quoted(bytes, i);
+                i = appbahn_cel::skip_quoted(bytes, i);
                 after_dot = false;
             }
             b'.' => {
@@ -1759,7 +1800,7 @@ pub fn order(spec: &ResourceTemplateSpec) -> Result<Vec<usize>, Rejection> {
 
 /// The one expression `text` is, written `${…}` with no text around it;
 /// the message says what `place` is instead.
-fn one_expression<'t>(text: &'t str, place: &str) -> Result<&'t str, String> {
+pub(crate) fn one_expression<'t>(text: &'t str, place: &str) -> Result<&'t str, String> {
     let exprs = expressions(text).map_err(|m| format!("{place}: {m}"))?;
     let [expr] = exprs.as_slice() else {
         return Err(format!("{place} must be one expression, written ${{…}}"));
@@ -1839,6 +1880,7 @@ mod tests {
             ready_when: ready_when.map(str::to_owned),
             provides: Vec::new(),
             outputs: Default::default(),
+            outputs_from: None,
             conditions: Default::default(),
             requires: Default::default(),
             restore_from: Vec::new(),
@@ -1874,6 +1916,40 @@ mod tests {
 
     fn rejection(spec: &ResourceTemplateSpec) -> Rejection {
         check(spec).expect_err("the template should be rejected")
+    }
+
+    #[test]
+    fn outputs_from_is_one_expression_giving_a_map_of_text() {
+        let with = |text: &str| {
+            let mut spec = valid();
+            spec.outputs_from = Some(text.to_owned());
+            spec
+        };
+        for good in [
+            "${secret(config.metadata.name)}",
+            "${ {'size': params.size, 'replicas': params.replicas} }",
+        ] {
+            check(&with(good)).unwrap_or_else(|r| panic!("{good}: {r}"));
+        }
+        for bad in [
+            "keys: ${secret(config.metadata.name)}",
+            "${secret('a')}${secret('b')}",
+            "${params.size}",
+            "${params.labels.size()}",
+            "${ {'a': [params.size]} }",
+            "${ {1: params.size} }",
+            "${ {'a': randomString(8)} }",
+        ] {
+            let r = rejection(&with(bad));
+            assert_eq!(r.reason, reason::INVALID_OUTPUT, "{bad}: {r}");
+            assert_eq!(r.at, at![OUTPUTS_FROM], "{bad}: {r}");
+            assert!(r.message.contains(OUTPUTS_FROM), "{bad}: {r}");
+        }
+        // Reading the same Secret in a ConfigMap is refused as ever.
+        let mut leaking = with("${secret('creds')}");
+        leaking.manifests[0].template["data"]["copy"] = json!("${secret('creds').token}");
+        let r = rejection(&leaking);
+        assert_eq!(r.reason, reason::SECRET_OUTSIDE_SECRET, "{r}");
     }
 
     #[test]
@@ -2155,6 +2231,37 @@ mod tests {
             let r = rejection(&spec);
             assert_eq!(r.reason, reason::INVALID_REQUIREMENT, "{entry}");
             assert_eq!(show(&r.at), format!("requiredCRDs[2].{field}"), "{entry}");
+        }
+    }
+
+    #[test]
+    fn hints_are_checked_with_the_rest_of_the_template() {
+        let mut spec = valid();
+        let hints = |ui: Value| serde_json::from_value(ui).expect("hints");
+        spec.ui = Some(hints(json!({
+            "groups": [{"title": "Basics", "fields": ["size", "replicas"]}],
+            "widgets": {"size": {"type": "radio"}, "replicas": {"type": "number"}},
+        })));
+        assert!(check(&spec).is_ok());
+        for (ui, at) in [
+            (
+                json!({"widgets": {"sise": {"type": "radio"}}}),
+                "ui.widgets.sise",
+            ),
+            (
+                json!({"widgets": {"replicas": {"type": "toggle"}}}),
+                "ui.widgets.replicas",
+            ),
+            (
+                json!({"groups": [{"title": "Basics", "fields": ["color"]}]}),
+                "ui.groups[0].fields[0]",
+            ),
+        ] {
+            let mut spec = spec.clone();
+            spec.ui = Some(hints(ui.clone()));
+            let r = rejection(&spec);
+            assert_eq!(r.reason, reason::INVALID_HINTS, "{ui}");
+            assert_eq!(show(&r.at), at, "{ui}");
         }
     }
 

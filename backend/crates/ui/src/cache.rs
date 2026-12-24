@@ -5,9 +5,10 @@
 //! the objects of the kinds the instance view shows in every namespace,
 //! whether a template rendered them or an operator created them, with the
 //! metadata of the kinds between them, such as ReplicaSets and the kinds
-//! templates observe, and cert-manager's Certificates, when cert-manager is
-//! installed. Every
-//! person's reads come from here,
+//! templates observe, the metadata and status of the objects of the custom
+//! kinds templates render, such as a database operator's cluster, the
+//! cluster's events, and cert-manager's Certificates, when cert-manager is
+//! installed. Every person's reads come from here,
 //! filtered by their access reviews, so the API server's load does not grow
 //! with the number of people signed in. Secrets are never watched.
 
@@ -20,8 +21,8 @@ use appbahn_api::{
     ACCEPTED, GENERATED_FROM, MANAGED_BY, MANAGER, ResourceClaim, ResourceGrant, ResourceTemplate,
     TEMPLATE_LABEL,
 };
-use futures::{Stream, StreamExt};
-use k8s_openapi::api::core::v1::Namespace;
+use futures::{FutureExt, Stream, StreamExt};
+use k8s_openapi::api::core::v1::{Event, Namespace};
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
 use kube::api::{ApiResource, DynamicObject, GroupVersionKind};
 use kube::core::PartialObjectMeta;
@@ -31,6 +32,7 @@ use kube::{Api, Client, ResourceExt};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
+use crate::watching::Failures;
 use crate::workloads::{self, CERTIFICATE, KINDS, Node, WALKED};
 
 /// The cache, cheap to clone.
@@ -50,7 +52,12 @@ pub struct Cache {
     walked: Arc<Vec<Store<PartialObjectMeta<DynamicObject>>>>,
     /// The metadata of the kinds accepted templates observe, by group and
     /// kind, which the walk passes through too.
-    observed: Arc<Mutex<HashMap<(String, String), ObservedKind>>>,
+    observed: Arc<Mutex<HashMap<GroupKind, Followed<PartialObjectMeta<DynamicObject>>>>>,
+    /// The metadata and status of the custom kinds accepted templates
+    /// render, by group and kind, but those the cache holds otherwise.
+    rendered: Arc<Mutex<HashMap<GroupKind, Followed<DynamicObject>>>>,
+    /// The events of every namespace.
+    events: Store<Event>,
     /// The namespaces that hold an instance: a change to a workload
     /// elsewhere is not announced.
     with_instances: Arc<RwLock<HashSet<String>>>,
@@ -62,6 +69,9 @@ pub struct Cache {
     crds_changed: Arc<Notify>,
     changes: watch::Sender<u64>,
 }
+
+/// A kind by its API group and name.
+type GroupKind = (String, String);
 
 /// A generated kind no template generates any more: its CRD stays, with
 /// its instances, until it is removed.
@@ -91,13 +101,21 @@ impl Drop for Kind {
     }
 }
 
-/// The informer of one kind templates observe, once the cluster serves it.
-struct ObservedKind {
-    store: Arc<OnceLock<Store<PartialObjectMeta<DynamicObject>>>>,
+/// The informer of one kind templates observe or render, once the cluster
+/// serves it: where it is served, and its store.
+struct Followed<K: kube::Resource<DynamicType = ApiResource> + 'static> {
+    store: Arc<OnceLock<(ApiResource, Store<K>)>>,
     task: JoinHandle<()>,
 }
 
-impl Drop for ObservedKind {
+impl<K: kube::Resource<DynamicType = ApiResource> + 'static> Followed<K> {
+    /// Where the cluster serves it and its store, once it does.
+    fn store(&self) -> Option<(ApiResource, Store<K>)> {
+        self.store.get().cloned()
+    }
+}
+
+impl<K: kube::Resource<DynamicType = ApiResource> + 'static> Drop for Followed<K> {
     fn drop(&mut self) {
         self.task.abort();
     }
@@ -116,6 +134,7 @@ impl Cache {
         let (generated, generated_writer) = reflector::store();
         let (grants, grant_writer) = reflector::store();
         let (claims, claim_writer) = reflector::store();
+        let (events, event_writer) = reflector::store();
         let workload_writers: Vec<_> = KINDS
             .iter()
             .map(|shape| reflector::store::Writer::new(shape.resource()))
@@ -137,6 +156,8 @@ impl Cache {
             workloads: Arc::new(workload_writers.iter().map(|w| w.as_reader()).collect()),
             walked: Arc::new(walked_writers.iter().map(|w| w.as_reader()).collect()),
             observed: Arc::new(Mutex::new(HashMap::new())),
+            rendered: Arc::new(Mutex::new(HashMap::new())),
+            events,
             with_instances: Arc::new(RwLock::new(HashSet::new())),
             certificates: certificate_writer.as_reader(),
             certificates_served: Arc::new(AtomicBool::new(false)),
@@ -145,6 +166,19 @@ impl Cache {
         };
         cache.follow_every(&client, grant_writer);
         cache.follow_every(&client, claim_writer);
+        // The events of every namespace, announced as workloads are: only
+        // in a namespace that holds an instance.
+        let event_stream = reflector::reflector(
+            event_writer,
+            watcher(
+                Api::<Event>::all(client.clone()),
+                watcher::Config::default(),
+            )
+            .default_backoff()
+            .modify(|e| e.metadata.managed_fields = None),
+        );
+        let this = cache.clone();
+        tokio::spawn(async move { this.follow_workloads(event_stream).await });
         // The workloads of every namespace, as an operator creates some of
         // them without a template's labels; slimmed to what the view reads.
         for (shape, writer) in KINDS.iter().zip(workload_writers) {
@@ -218,13 +252,17 @@ impl Cache {
         let crds_changed = cache.crds_changed.clone();
         tokio::spawn(async move {
             let mut events = std::pin::pin!(crd_events);
+            let mut failures = Failures::new("watching CRDs");
             while let Some(event) = events.next().await {
+                if event.is_ok() {
+                    failures.worked();
+                }
                 match event {
                     Ok(watcher::Event::Apply(_) | watcher::Event::Delete(_)) => {
                         crds_changed.notify_waiters();
                     }
                     Ok(_) => {}
-                    Err(e) => tracing::warn!(error = %e, "watching CRDs failed; retrying"),
+                    Err(e) => failures.failed(&e),
                 }
             }
         });
@@ -241,6 +279,7 @@ impl Cache {
             this.follow(events, |cache| {
                 cache.sync_kinds(&client);
                 cache.sync_observed(&client);
+                cache.sync_rendered(&client);
             })
             .await;
         });
@@ -274,14 +313,18 @@ impl Cache {
         then: impl Fn(&Cache),
     ) {
         let mut events = std::pin::pin!(events);
+        let mut failures = Failures::new("an informer's watch");
         while let Some(event) = events.next().await {
+            if event.is_ok() {
+                failures.worked();
+            }
             match event {
                 Ok(watcher::Event::InitApply(_)) => {}
                 Ok(_) => {
                     then(self);
                     self.changes.send_modify(|n| *n += 1);
                 }
-                Err(e) => tracing::warn!(error = %e, "an informer's watch failed; retrying"),
+                Err(e) => failures.failed(&e),
             }
         }
     }
@@ -293,13 +336,17 @@ impl Cache {
         events: impl Stream<Item = Result<watcher::Event<K>, watcher::Error>>,
     ) {
         let mut events = std::pin::pin!(events);
+        let mut failures = Failures::new("an informer's watch");
         while let Some(event) = events.next().await {
+            if event.is_ok() {
+                failures.worked();
+            }
             let object = match &event {
                 Ok(watcher::Event::InitApply(_)) => continue,
                 Ok(watcher::Event::Apply(o) | watcher::Event::Delete(o)) => Some(o),
                 Ok(_) => None,
                 Err(e) => {
-                    tracing::warn!(error = %e, "an informer's watch failed; retrying");
+                    failures.failed(e);
                     continue;
                 }
             };
@@ -543,7 +590,7 @@ impl Cache {
             let task = tokio::spawn(async move {
                 let resource = served(&client, &g, &k, &crds_changed).await;
                 let writer = reflector::store::Writer::new(resource.clone());
-                let _ = found.set(writer.as_reader());
+                let _ = found.set((resource.clone(), writer.as_reader()));
                 let events = reflector::reflector(
                     writer,
                     watcher(
@@ -556,8 +603,97 @@ impl Cache {
                 this.follow_workloads(events).await;
             });
             tracing::debug!(%group, %kind, "following an observed kind");
-            observed.insert((group, kind), ObservedKind { store, task });
+            observed.insert((group, kind), Followed { store, task });
         }
+    }
+
+    /// Follows the metadata and status of the custom kinds accepted
+    /// templates render, each once the cluster serves it, but those the
+    /// cache follows otherwise, and stops following the others.
+    fn sync_rendered(&self, client: &Client) {
+        let templates: Vec<_> = self
+            .templates
+            .state()
+            .into_iter()
+            .filter(|t| accepted(t))
+            .collect();
+        let observed: HashSet<(String, String)> = templates
+            .iter()
+            .flat_map(|t| {
+                t.spec
+                    .observed_kinds()
+                    .map(|(g, k)| (g.to_owned(), k.to_owned()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let held = |group: &str, kind: &str| {
+            KINDS.iter().any(|s| s.group == group && s.kind == kind)
+                || WALKED.iter().any(|w| w.0 == group && w.2 == kind)
+                || (CERTIFICATE.0 == group && CERTIFICATE.2 == kind)
+                || observed.contains(&(group.to_owned(), kind.to_owned()))
+                || templates
+                    .iter()
+                    .any(|t| t.spec.crd.group == group && t.spec.crd.kind == kind)
+        };
+        let wanted: HashSet<(String, String)> = templates
+            .iter()
+            .flat_map(|t| {
+                t.spec
+                    .rendered_kinds()
+                    .into_iter()
+                    .filter(|(g, k)| !held(g, k))
+                    .map(|(g, k)| (g.to_owned(), k.to_owned()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let mut rendered = self.rendered.lock().expect("the rendered kinds lock");
+        let before = rendered.len();
+        rendered.retain(|kind, _| wanted.contains(kind));
+        if rendered.len() != before {
+            self.changes.send_modify(|n| *n += 1);
+        }
+        for (group, kind) in wanted {
+            if rendered.contains_key(&(group.clone(), kind.clone())) {
+                continue;
+            }
+            let store = Arc::new(OnceLock::new());
+            let this = self.clone();
+            let client = client.clone();
+            let found = store.clone();
+            let (g, k) = (group.clone(), kind.clone());
+            let crds_changed = self.crds_changed.clone();
+            let task = tokio::spawn(async move {
+                let resource = served(&client, &g, &k, &crds_changed).await;
+                let writer = reflector::store::Writer::new(resource.clone());
+                let _ = found.set((resource.clone(), writer.as_reader()));
+                let events = reflector::reflector(
+                    writer,
+                    watcher(
+                        Api::<DynamicObject>::all_with(client, &resource),
+                        watcher::Config::default(),
+                    )
+                    .default_backoff()
+                    .modify(workloads::status_only),
+                );
+                this.follow_workloads(events).await;
+            });
+            tracing::debug!(%group, %kind, "following a rendered kind");
+            rendered.insert((group, kind), Followed { store, task });
+        }
+    }
+
+    /// The plural of a custom kind templates render, once the cache holds
+    /// its objects: the first list of its objects is in.
+    pub fn rendered_plural(&self, group: &str, kind: &str) -> Option<String> {
+        let rendered = self.rendered.lock().expect("the rendered kinds lock");
+        let (resource, store) = rendered
+            .get(&(group.to_owned(), kind.to_owned()))?
+            .store()?;
+        store
+            .wait_until_ready()
+            .now_or_never()
+            .is_some_and(|r| r.is_ok())
+            .then_some(resource.plural)
     }
 }
 
@@ -631,6 +767,7 @@ impl crate::instances::Related for Cache {
     }
 
     fn nodes(&self, namespace: &str) -> Vec<Node> {
+        let here = |o: &Arc<DynamicObject>| o.namespace().as_deref() == Some(namespace);
         let mut nodes: Vec<Node> = KINDS
             .iter()
             .zip(self.workloads.iter())
@@ -638,44 +775,61 @@ impl crate::instances::Related for Cache {
                 store
                     .state()
                     .into_iter()
-                    .filter(|o| o.namespace().as_deref() == Some(namespace))
-                    .map(move |object| Node {
-                        shape: Some(shape),
-                        kind: shape.kind.to_owned(),
-                        object,
-                    })
+                    .filter(here)
+                    .map(move |object| Node::shaped(shape, object))
             })
             .collect();
-        let observed: Vec<(String, Store<PartialObjectMeta<DynamicObject>>)> = {
+        let observed: Vec<(ApiResource, Store<PartialObjectMeta<DynamicObject>>)> = {
             let observed = self.observed.lock().expect("the observed kinds lock");
-            observed
-                .iter()
-                .filter_map(|((_, kind), o)| Some((kind.clone(), o.store.get()?.clone())))
-                .collect()
+            observed.values().filter_map(Followed::store).collect()
         };
         let metadata = WALKED
             .iter()
-            .map(|&(_, _, kind, _)| kind.to_owned())
+            .map(|&kind| workloads::walked_resource(kind))
             .zip(self.walked.iter().cloned())
             .chain(observed);
-        for (kind, store) in metadata {
+        for (resource, store) in metadata {
             nodes.extend(
                 store
                     .state()
                     .into_iter()
                     .filter(|m| m.namespace().as_deref() == Some(namespace))
-                    .map(|m| Node {
-                        shape: None,
-                        kind: kind.clone(),
-                        object: Arc::new(DynamicObject {
+                    .map(|m| {
+                        let object = Arc::new(DynamicObject {
                             types: None,
                             metadata: m.metadata.clone(),
                             data: serde_json::Value::Null,
-                        }),
+                        });
+                        Node::passed(&resource, object)
                     }),
             );
         }
+        let rendered: Vec<(ApiResource, Store<DynamicObject>)> = {
+            let rendered = self.rendered.lock().expect("the rendered kinds lock");
+            rendered.values().filter_map(Followed::store).collect()
+        };
+        for (resource, store) in rendered {
+            nodes.extend(
+                store
+                    .state()
+                    .into_iter()
+                    .filter(here)
+                    .map(|object| Node::passed(&resource, object)),
+            );
+        }
         nodes
+    }
+
+    fn rendered_plural(&self, group: &str, kind: &str) -> Option<String> {
+        Cache::rendered_plural(self, group, kind)
+    }
+
+    fn events(&self, namespace: &str) -> Vec<Arc<Event>> {
+        self.events
+            .state()
+            .into_iter()
+            .filter(|e| e.metadata.namespace.as_deref() == Some(namespace))
+            .collect()
     }
 
     fn instance(&self, crd_name: &str, namespace: &str, name: &str) -> Option<Arc<DynamicObject>> {
@@ -708,7 +862,7 @@ fn generated_kind(meta: &PartialObjectMeta<CustomResourceDefinition>) -> Option<
 }
 
 /// Whether the template is accepted, so its kind exists.
-fn accepted(template: &ResourceTemplate) -> bool {
+pub fn accepted(template: &ResourceTemplate) -> bool {
     template.status.as_ref().is_some_and(|s| {
         s.conditions
             .iter()

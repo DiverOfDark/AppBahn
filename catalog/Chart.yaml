@@ -5,4 +5,4 @@ apiVersion: v2
 name: appbahn-templates
 description: The curated AppBahn templates and the contracts they provide.
 type: application
-version: "0.0.5"
+version: "0.0.6"

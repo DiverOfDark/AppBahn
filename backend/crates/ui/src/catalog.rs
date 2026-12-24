@@ -2,7 +2,7 @@
 //! whether the operator CRDs it requires are installed, and the generated
 //! kinds whose template is gone, as one person may see them.
 
-use appbahn_api::{ACCEPTED, GROUP, REQUIREMENTS_MET, ResourceTemplate};
+use appbahn_api::{ACCEPTED, Category, GROUP, Icon, REQUIREMENTS_MET, ResourceTemplate};
 use kube::ResourceExt;
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -40,8 +40,25 @@ pub struct Denied {
 pub struct Entry {
     pub name: String,
     pub kind: String,
+    /// Its name as people read it, from its UI hints.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// What an instance is, in one sentence, from its UI hints.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The icon its instances show, from its UI hints.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Icon>,
+    /// What its instances are to the people who use them, from its UI
+    /// hints.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<Category>,
     /// The generated kind's group.
     pub group: String,
+    /// The generated kind's CRD name, `<plural>.<group>`.
+    pub crd: String,
+    /// How many instances of it the person may list.
+    pub instances: usize,
     pub template_version: String,
     pub status: Status,
     /// The reason of the `Accepted` condition, such as `Conflict`.
@@ -94,6 +111,12 @@ pub fn question() -> Question {
     Question::cluster("list", GROUP, "resourcetemplates")
 }
 
+/// The review that decides whether the person manages the platform's
+/// templates, and so sees its pages.
+pub fn manage_question() -> Question {
+    Question::cluster("create", GROUP, "resourcetemplates")
+}
+
 /// The catalog of these templates and orphaned kinds.
 pub fn allowed<'a>(
     templates: impl IntoIterator<Item = &'a ResourceTemplate>,
@@ -133,10 +156,17 @@ fn entry(template: &ResourceTemplate) -> Entry {
         Some("False") => Status::Rejected,
         _ => Status::Pending,
     };
+    let ui = template.spec.ui.as_ref();
     Entry {
         name: template.name_any(),
         kind: template.spec.crd.kind.clone(),
+        title: ui.and_then(|u| u.title.clone()),
+        description: ui.and_then(|u| u.description.clone()),
+        icon: ui.and_then(|u| u.icon),
+        category: ui.and_then(|u| u.category),
         group: template.spec.crd.group.clone(),
+        crd: format!("{}.{}", template.spec.crd.plural, template.spec.crd.group),
+        instances: 0,
         template_version: template.spec.template_version.clone(),
         status,
         reason: condition.map(|c| c.reason.clone()).unwrap_or_default(),
@@ -283,5 +313,60 @@ mod tests {
             json["denied"],
             json!({"permission": "list resourcetemplates.appbahn.cloud"})
         );
+    }
+
+    #[test]
+    fn an_entry_carries_the_title_description_icon_and_category_of_its_hints() {
+        let mut hinted = template(1, condition("True", 1));
+        hinted.spec.ui = Some(
+            serde_json::from_value(json!({
+                "title": "Postgres",
+                "description": "PostgreSQL with backups",
+                "icon": "database",
+                "category": "data",
+            }))
+            .expect("hints"),
+        );
+        let plain = template(1, condition("True", 1));
+        let catalog = allowed([&hinted, &plain], Vec::new());
+        let entry = json!(catalog.templates[0]);
+        assert_eq!(entry["title"], "Postgres");
+        assert_eq!(entry["description"], "PostgreSQL with backups");
+        assert_eq!(entry["icon"], "database");
+        assert_eq!(entry["category"], "data");
+        let entry = json!(catalog.templates[1]);
+        for field in ["title", "description", "icon", "category"] {
+            assert!(entry.get(field).is_none(), "{field} without hints");
+        }
+    }
+
+    #[test]
+    fn the_template_crd_admits_only_the_sets_icons_and_categories() {
+        use kube::CustomResourceExt;
+        let crd = json!(ResourceTemplate::crd());
+        let ui = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]["properties"]
+            ["ui"]["properties"];
+        let values = |field: &str| -> Vec<String> {
+            let schema = &ui[field];
+            let found = schema["enum"]
+                .as_array()
+                .or_else(|| schema["anyOf"][0]["enum"].as_array())
+                .or_else(|| schema["oneOf"][0]["enum"].as_array())
+                .unwrap_or_else(|| panic!("{field} is an enum: {schema}"));
+            let mut values: Vec<String> = found
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect();
+            values.sort();
+            values
+        };
+        assert_eq!(
+            values("icon"),
+            [
+                "app", "bucket", "cache", "cron", "database", "generic", "queue", "secret",
+                "stream", "volume"
+            ]
+        );
+        assert_eq!(values("category"), ["app", "config", "data", "messaging"]);
     }
 }

@@ -85,6 +85,419 @@
             }
           }
         }
+      },
+      "post": {
+        "summary": "Creates an instance as the person, with their own token: the object\nthe form built, as `kubectl create -f` would send it. Only instances of\nthe kinds templates generate are created.",
+        "operationId": "create_instance",
+        "requestBody": {
+          "description": "The instance, as `kubectl create -f` would send it.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewInstance"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Changed"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not an instance, not one of a kind a template generates, or its namespace is not a namespace's name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request comes from another origin than the UI's, or the API server's refusal: the person may not create it. Any other error status of the API server comes the same way, with the fields it names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The API server's refusal: an instance of that name exists; names `metadata.name`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not `application/json`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The API server's refusal: the instance is invalid; names each field it refuses.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The API server cannot be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Deletes an instance as the person, with their own token, as\n`kubectl delete` does.",
+        "operationId": "delete_instance",
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "query",
+            "description": "Its namespace.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "crd",
+            "in": "query",
+            "description": "Its kind's CRD name, `<plural>.<group>`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "Its name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleting: the API server accepted the delete; the instance goes once its finalizers let it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Changed"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, names no namespace, or no kind a template generates.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request comes from another origin than the UI's, or the API server's refusal: the person may not delete it. Any other error status of the API server comes the same way.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The API server's refusal: no such instance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The API server cannot be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Changes an instance's parameters as the person, with their own token:\none JSON merge patch of its spec, naming the `resourceVersion` the\nchange was made against, as `kubectl patch --type merge` sends it.",
+        "operationId": "change_instance",
+        "requestBody": {
+          "description": "The change.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstanceChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Changed"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a change, not one of a kind a template generates, or its namespace is not a namespace's name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request comes from another origin than the UI's, or the API server's refusal: the person may not change it. Any other error status of the API server comes the same way, with the fields it names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The API server's refusal: no such instance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The API server's refusal: the instance changed since the change was made.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not `application/json`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The API server's refusal: the change is invalid; names each field it refuses.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The API server cannot be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/logs": {
+      "get": {
+        "summary": "A container's logs, read from the API server with the person's own\ntoken, so their RBAC decides: its last thousand lines and, following,\neach new one, streamed as the API server sends them; never cached,\nnever logged.",
+        "operationId": "logs",
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "query",
+            "description": "The pod's namespace.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pod",
+            "in": "query",
+            "description": "The pod's name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "container",
+            "in": "query",
+            "description": "The container's name; the pod's only container without one.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "follow",
+            "in": "query",
+            "description": "Whether to go on with each line the container writes, until either\nend closes the stream.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The lines, streamed; with `follow`, until either end closes the stream.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`."
+              }
+            },
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, or names no namespace or pod; or the API server's message, such as for a pod of several containers and no container named.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The API server's message: the person may not read the pod's logs. Any other error status of the API server comes the same way.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The API server's message: no such pod or container.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The API server cannot be reached.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/me": {
@@ -98,6 +511,111 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/panel": {
+      "get": {
+        "summary": "One instance's resource panel as the person may see it: its tree of\nobjects and its events.",
+        "operationId": "get_panel",
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "query",
+            "description": "The instance's namespace.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "The CRD name of its kind, `<plural>.<group>`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "The instance's name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The instance's tree and events as the person may see them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Panel"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, or names no namespace.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such instance that the person may see.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/search": {
+      "get": {
+        "summary": "What the command palette may find for the person.",
+        "operationId": "get_search",
+        "responses": {
+          "200": {
+            "description": "The templates and the instances the person may see, from the shared cache.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Search"
                 }
               }
             }
@@ -220,6 +738,93 @@
         }
       }
     },
+    "/api/templates/{name}/form": {
+      "get": {
+        "summary": "A template's form: its parameter schema and UI hints, read from the\nshared cache, and whether the person may create an instance of its kind\nin the namespace.",
+        "operationId": "get_form",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The template's name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "namespace",
+            "in": "query",
+            "description": "The namespace's name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "instance",
+            "in": "query",
+            "description": "The instance to edit, by name; none for a new one.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The template's form, for a new instance in the namespace, or for the one it edits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Form"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No namespace, or not a namespace's name.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The person may not list templates; names the permission.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No accepted template of that name, or no instance of its kind of that name that the person may read.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/templates/{name}/manifest": {
       "get": {
         "summary": "The template as the API server returns it to the person, in YAML: read\nwith their own token, so their RBAC decides.",
@@ -301,13 +906,31 @@
     },
     "/api/watch": {
       "get": {
-        "summary": "The live catalog, and with `?namespace=` that namespace's instances: a\nmessage with each on connecting and after every change the person may\nsee.",
+        "summary": "The live catalog, with `?namespace=` that namespace's instances, and\nwith `&kind=` and `&name=` one instance's resource panel: a message with\neach on connecting and after every change the person may see.",
         "operationId": "watch",
         "parameters": [
           {
             "name": "namespace",
             "in": "query",
-            "description": "A namespace's name.",
+            "description": "A namespace's name, whose instances to follow.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "With `namespace` and `name`, the CRD name of an instance's kind,\n`<plural>.<group>`, whose resource panel to follow.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "With `namespace` and `kind`, the instance's name.",
             "required": false,
             "schema": {
               "type": "string"
@@ -316,7 +939,7 @@
         ],
         "responses": {
           "101": {
-            "description": "The websocket. Each text message is an `Update`: the catalog on connecting and after it changes, and with a namespace that namespace's instances likewise. It closes with code 4401 when the session expires."
+            "description": "The websocket. Each text message is an `Update`: the catalog on connecting and after it changes, with a namespace that namespace's instances likewise, and with a kind and a name that instance's resource panel likewise. It closes with code 4401 when the session expires."
           },
           "302": {
             "description": "No session: to the identity provider to sign in, then back.",
@@ -463,6 +1086,23 @@
   },
   "components": {
     "schemas": {
+      "Action": {
+        "type": "object",
+        "description": "An action, with whether the person may take it, and the permission it\ntakes, named when they may not.",
+        "required": [
+          "allowed",
+          "permission"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "permission": {
+            "type": "string",
+            "description": "Such as `create postgres.templates.appbahn.cloud in shop`."
+          }
+        }
+      },
       "Catalog": {
         "type": "object",
         "description": "What the catalog screen shows.",
@@ -503,18 +1143,58 @@
           "name",
           "kind",
           "group",
+          "crd",
+          "instances",
           "templateVersion",
           "status",
           "requirements"
         ],
         "properties": {
+          "category": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Category",
+                "description": "What its instances are to the people who use them, from its UI\nhints."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "crd": {
+            "type": "string",
+            "description": "The generated kind's CRD name, `<plural>.<group>`."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What an instance is, in one sentence, from its UI hints."
+          },
           "group": {
             "type": "string",
             "description": "The generated kind's group."
           },
+          "icon": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Icon",
+                "description": "The icon its instances show, from its UI hints."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "installHint": {
             "type": "string",
             "description": "How to install the operators the template requires."
+          },
+          "instances": {
+            "type": "integer",
+            "description": "How many instances of it the person may list.",
+            "minimum": 0
           },
           "kind": {
             "type": "string"
@@ -556,6 +1236,13 @@
           },
           "templateVersion": {
             "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its name as people read it, from its UI hints."
           }
         }
       },
@@ -568,6 +1255,117 @@
         "properties": {
           "catalog": {
             "$ref": "#/components/schemas/Catalog"
+          }
+        }
+      },
+      "Category": {
+        "type": "string",
+        "description": "What a template's instances are to the people who use them.",
+        "enum": [
+          "app",
+          "data",
+          "messaging",
+          "config"
+        ]
+      },
+      "Cause": {
+        "type": "object",
+        "description": "One field the API server refused.",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "field": {
+            "type": "string",
+            "description": "The field as the API server names it, such as `spec.storage` or\n`spec.mounts[0].path`; empty when it names none."
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "Cell": {
+        "type": "object",
+        "description": "One column of the instance list for an instance: its name, and the\nvalue of the parameter it shows, as `kubectl get` prints it.",
+        "required": [
+          "name",
+          "value"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The value; null when the instance's spec has none."
+          }
+        }
+      },
+      "Changed": {
+        "type": "object",
+        "description": "An instance the person created, changed or deleted.",
+        "required": [
+          "namespace",
+          "crd",
+          "name"
+        ],
+        "properties": {
+          "crd": {
+            "type": "string",
+            "description": "Its kind's CRD name, `<plural>.<group>`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          }
+        }
+      },
+      "ChangedMetadata": {
+        "type": "object",
+        "description": "The instance a change is to, and the generation of its spec it was\nmade against.",
+        "required": [
+          "name",
+          "namespace",
+          "generation"
+        ],
+        "properties": {
+          "generation": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          }
+        }
+      },
+      "Choices": {
+        "type": "object",
+        "description": "The names a `clusterPicker` offers: the objects of its kind in the\nnamespace, or every StorageClass, as far as the person may list them.",
+        "required": [
+          "names"
+        ],
+        "properties": {
+          "denied": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The permission the person lacks to list them, such as\n`list secrets in shop`."
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Sorted."
           }
         }
       },
@@ -640,6 +1438,29 @@
           }
         }
       },
+      "Consumer": {
+        "type": "object",
+        "description": "An instance that uses another.",
+        "required": [
+          "kind",
+          "name"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its namespace, when it is another's."
+          }
+        }
+      },
       "Denied": {
         "type": "object",
         "description": "A missing permission, named.",
@@ -709,6 +1530,86 @@
           }
         }
       },
+      "Editing": {
+        "type": "object",
+        "description": "An instance as the edit form starts from it.",
+        "required": [
+          "name",
+          "resourceVersion",
+          "generation",
+          "spec",
+          "update"
+        ],
+        "properties": {
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its `metadata.generation`, which only a change to its spec moves: the\nchange names it, so a change made meanwhile by someone else is\nrefused rather than overwritten."
+          },
+          "name": {
+            "type": "string"
+          },
+          "resourceVersion": {
+            "type": "string",
+            "description": "Its `resourceVersion`, which the `kubectl patch` command the form\nshows names."
+          },
+          "spec": {
+            "type": "object",
+            "description": "Its spec, as the API server keeps it, defaults filled in.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "update": {
+            "$ref": "#/components/schemas/Action",
+            "description": "Whether the person may change it."
+          }
+        }
+      },
+      "Event": {
+        "type": "object",
+        "description": "An event of the instance or an object of its tree.",
+        "required": [
+          "type",
+          "reason",
+          "message",
+          "kind",
+          "name",
+          "count",
+          "last"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How often it happened."
+          },
+          "kind": {
+            "type": "string",
+            "description": "The kind of the object it is about."
+          },
+          "last": {
+            "type": "string",
+            "description": "When it last happened, in RFC 3339; empty when it does not say."
+          },
+          "message": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of the object it is about."
+          },
+          "reason": {
+            "type": "string",
+            "description": "A word for what happened, such as `Pulled` or `BackOff`."
+          },
+          "type": {
+            "type": "string",
+            "description": "`Normal` or `Warning`."
+          }
+        }
+      },
       "Fact": {
         "type": "object",
         "description": "One thing a workload says, such as its image or its URL.",
@@ -772,6 +1673,136 @@
           }
         }
       },
+      "Form": {
+        "type": "object",
+        "description": "What the web app builds a template's form from.",
+        "required": [
+          "template",
+          "templateVersion",
+          "apiVersion",
+          "kind",
+          "crd",
+          "namespace",
+          "parameters",
+          "create"
+        ],
+        "properties": {
+          "apiVersion": {
+            "type": "string",
+            "description": "The `apiVersion` of the kind it generates, `<group>/<version>`."
+          },
+          "choices": {
+            "type": "object",
+            "description": "What each `clusterPicker` offers in the namespace, by parameter.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Choices"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "crd": {
+            "type": "string",
+            "description": "The kind's CRD name, `<plural>.<group>`."
+          },
+          "create": {
+            "$ref": "#/components/schemas/Action",
+            "description": "Whether the person may create the instance."
+          },
+          "expressions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The parameters whose text may hold `${{ }}` expressions over the\noutputs of what the instance uses, by their path, such as `env`:\neach a map of texts the template passes to `expand()`."
+          },
+          "instance": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Editing",
+                "description": "The instance the form edits, when it edits one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "The namespace the instance would be created in."
+          },
+          "offers": {
+            "type": "object",
+            "description": "What a picker of resources offers in the namespace, by the contract\nthey provide: one per slot's contract and per contract a parameter\nwith `x-appbahn-ref` names, and `*` for a slot of any.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Offer"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "parameters": {
+            "type": "object",
+            "description": "The parameters' OpenAPI v3 schema, as the template has it: an\nobject whose properties are the instance's `spec`."
+          },
+          "slots": {
+            "type": "object",
+            "description": "The template's slots, by name, which `spec.dependencies` fills; `*`\ntakes resources of any name.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FormSlot"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "template": {
+            "type": "string",
+            "description": "The template's name."
+          },
+          "templateVersion": {
+            "type": "string"
+          },
+          "ui": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Ui",
+                "description": "The template's UI hints."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "FormSlot": {
+        "type": "object",
+        "description": "A slot of a template, as its form shows it.",
+        "required": [
+          "optional",
+          "multiple"
+        ],
+        "properties": {
+          "contract": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The contract a resource that fills it provides; none for `*`,\nwhose resources may provide any."
+          },
+          "multiple": {
+            "type": "boolean",
+            "description": "Whether it takes several resources, each under a name of its own."
+          },
+          "optional": {
+            "type": "boolean",
+            "description": "Whether an instance may leave it empty."
+          }
+        }
+      },
       "Grant": {
         "type": "object",
         "description": "A `ResourceGrant` that lets other namespaces use an instance.",
@@ -810,6 +1841,22 @@
           "missing"
         ]
       },
+      "Icon": {
+        "type": "string",
+        "description": "The icon of a template's instances, from a fixed set.",
+        "enum": [
+          "app",
+          "cron",
+          "database",
+          "cache",
+          "queue",
+          "stream",
+          "bucket",
+          "volume",
+          "secret",
+          "generic"
+        ]
+      },
       "Instance": {
         "type": "object",
         "description": "One instance.",
@@ -826,11 +1873,13 @@
           "conditions",
           "objects",
           "outputs",
+          "columns",
           "volumes",
           "dependencies",
           "grants",
           "claims",
-          "workloads"
+          "workloads",
+          "usedBy"
         ],
         "properties": {
           "bindingSecret": {
@@ -854,6 +1903,13 @@
             ],
             "description": "The permission the person lacks to see its claims, likewise."
           },
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Cell"
+            },
+            "description": "The values of its template's list columns, in order, which\n`kubectl get` prints too."
+          },
           "conditions": {
             "type": "array",
             "items": {
@@ -868,12 +1924,41 @@
             "type": "string",
             "description": "When it was created, in RFC 3339."
           },
+          "delete": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Action",
+                "description": "Whether the person may delete it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deletionPolicy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its `deletionPolicy`: `Retain` or `Delete`."
+          },
           "dependencies": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Dependency"
             },
             "description": "The resources it uses: what fills each of its slots."
+          },
+          "edit": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Action",
+                "description": "Whether the person may change its parameters."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "generation": {
             "type": [
@@ -921,9 +2006,9 @@
           "outputs": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/OutputStatus"
+              "$ref": "#/components/schemas/Output"
             },
-            "description": "Its outputs, with the values of those that are not secret."
+            "description": "Its outputs, with the values of those that are not secret, in the\norder its template's hints give."
           },
           "reveal": {
             "oneOf": [
@@ -946,6 +2031,13 @@
           "templateVersion": {
             "type": "string",
             "description": "The template version that last rendered it, empty until then."
+          },
+          "usedBy": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Consumer"
+            },
+            "description": "The instances that use it, as its status lists them: deleting it\nwaits until none does."
           },
           "volumes": {
             "type": "array",
@@ -974,6 +2066,36 @@
               "type": "string"
             },
             "description": "The permissions the person lacks to see some of its workloads, or\ntheir certificates, such as `list deployments.apps in shop`."
+          }
+        }
+      },
+      "InstanceChange": {
+        "type": "object",
+        "description": "A change to an instance's parameters, as `kubectl patch --type merge`\nsends it: `spec` holds the parameters that change, `null` for one that\ngoes back to its default.",
+        "required": [
+          "apiVersion",
+          "kind",
+          "metadata",
+          "spec"
+        ],
+        "properties": {
+          "apiVersion": {
+            "type": "string",
+            "description": "`<group>/<version>` of a kind a template generates."
+          },
+          "kind": {
+            "type": "string"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/ChangedMetadata"
+          },
+          "spec": {
+            "type": "object",
+            "description": "The JSON merge patch of the parameters.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
           }
         }
       },
@@ -1034,13 +2156,21 @@
           }
         }
       },
+      "Layout": {
+        "type": "string",
+        "description": "How the form shows its groups, besides one under another.",
+        "enum": [
+          "wizard"
+        ]
+      },
       "Me": {
         "type": "object",
         "description": "The person signed in.",
         "required": [
           "name",
           "username",
-          "groups"
+          "groups",
+          "platform"
         ],
         "properties": {
           "groups": {
@@ -1054,9 +2184,105 @@
             "type": "string",
             "description": "The name the top bar shows."
           },
+          "platform": {
+            "type": "boolean",
+            "description": "Whether they may create templates, and so see the platform's pages."
+          },
           "username": {
             "type": "string",
             "description": "The user the API server knows them as."
+          }
+        }
+      },
+      "NewInstance": {
+        "type": "object",
+        "description": "A new instance, as `kubectl create -f` sends it.",
+        "required": [
+          "apiVersion",
+          "kind",
+          "metadata"
+        ],
+        "properties": {
+          "apiVersion": {
+            "type": "string",
+            "description": "`<group>/<version>` of a kind a template generates."
+          },
+          "kind": {
+            "type": "string"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/NewMetadata"
+          },
+          "spec": {
+            "type": "object",
+            "description": "The parameters.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "NewMetadata": {
+        "type": "object",
+        "description": "A new instance's name and namespace.",
+        "required": [
+          "name",
+          "namespace"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          }
+        }
+      },
+      "Offer": {
+        "type": "object",
+        "description": "The resources a picker offers: the instances of the namespace whose\ntemplate provides the contract, as far as the person may read them.",
+        "required": [
+          "kinds",
+          "instances"
+        ],
+        "properties": {
+          "denied": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The permissions the person lacks to list the instances of some of\nthe kinds, such as `list postgres.templates.appbahn.cloud in shop`."
+          },
+          "instances": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Offered"
+            },
+            "description": "Sorted by name, then kind."
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The kinds whose instances it offers, sorted: a name typed in that\nnone of the instances has is of one of them."
+          }
+        }
+      },
+      "Offered": {
+        "type": "object",
+        "description": "An instance a picker offers.",
+        "required": [
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },
@@ -1092,21 +2318,43 @@
           }
         }
       },
-      "OutputStatus": {
+      "Output": {
         "type": "object",
-        "description": "One output as an instance's status lists it: its key, whether it is\nsecret, and the value of one that is not. A secret value is only ever in\nthe binding Secret.",
+        "description": "One output, as the instance's view shows it.",
         "required": [
           "name",
-          "secret"
+          "secret",
+          "masked",
+          "copy",
+          "link"
         ],
         "properties": {
+          "copy": {
+            "type": "boolean",
+            "description": "Whether it has a button that copies its value."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its label, from its template's hint."
+          },
+          "link": {
+            "type": "boolean",
+            "description": "Whether a value that is an `http` or `https` URL shows as a link."
+          },
+          "masked": {
+            "type": "boolean",
+            "description": "Whether it shows masked until a click: a secret one, one without a\nhint, and one its hint masks."
+          },
           "name": {
             "type": "string",
             "description": "The key, such as `host`."
           },
           "secret": {
             "type": "boolean",
-            "description": "Whether the value is secret."
+            "description": "Whether the value is secret: it is only in the binding Secret."
           },
           "value": {
             "type": [
@@ -1114,6 +2362,42 @@
               "null"
             ],
             "description": "The value, for a key that is not secret."
+          }
+        }
+      },
+      "OutputHint": {
+        "type": "object",
+        "description": "How the instance's view shows one output. An output without a hint\nshows masked; a secret one always does, until revealed.",
+        "properties": {
+          "copy": {
+            "type": "boolean",
+            "description": "Whether it has a button that copies its value."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its label, plain text, shown beside its key."
+          },
+          "link": {
+            "type": "boolean",
+            "description": "Whether a value that is an `http` or `https` URL shows as a link."
+          },
+          "masked": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether its value shows masked until a click; not set, it shows."
+          },
+          "order": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Its place: outputs show by `order`, then those without one, each by\nkey."
           }
         }
       },
@@ -1131,6 +2415,95 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "Panel": {
+        "type": "object",
+        "description": "The resource panel of one instance.",
+        "required": [
+          "objects",
+          "events"
+        ],
+        "properties": {
+          "denied": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The permissions the person lacks to see some objects of the tree,\nor their health, such as `list pods in shop`."
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            },
+            "description": "The events of the instance and of the objects of the tree, newest\nfirst, at most a hundred."
+          },
+          "eventsDenied": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The permission the person lacks to see the events, such as\n`list events in shop`."
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TreeObject"
+            },
+            "description": "The tree, in order: each rendered object, followed by what it owns,\neach object one level deeper than its owner."
+          }
+        }
+      },
+      "PanelUpdate": {
+        "type": "object",
+        "description": "One instance's resource panel, on connecting and after it changed.",
+        "required": [
+          "namespace",
+          "kind",
+          "name",
+          "panel"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "The CRD name of its kind."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "namespace": {
+            "type": "string",
+            "description": "The namespace of the instance."
+          },
+          "panel": {
+            "$ref": "#/components/schemas/Panel"
+          }
+        }
+      },
+      "Refusal": {
+        "type": "object",
+        "description": "Why a change was refused: the API server's message, and each field it\nnames, so the form shows each message next to its field.",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "causes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Cause"
+            },
+            "description": "The fields it names."
+          },
+          "message": {
+            "type": "string",
+            "description": "The API server's message, or why the request did not reach it."
+          },
+          "reason": {
+            "type": "string",
+            "description": "The API server's reason, such as `Invalid` or `AlreadyExists`."
           }
         }
       },
@@ -1195,6 +2568,93 @@
           }
         }
       },
+      "Search": {
+        "type": "object",
+        "description": "Everything the palette may find for the person.",
+        "required": [
+          "templates",
+          "instances"
+        ],
+        "properties": {
+          "instances": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchInstance"
+            },
+            "description": "The instances of every kind the person may list, in each namespace\nwhere they may, sorted by namespace, kind and name."
+          },
+          "templates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchTemplate"
+            },
+            "description": "The templates, when the person may list them."
+          },
+          "templatesDenied": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The permission the person lacks to see templates, such as\n`list resourcetemplates.appbahn.cloud`."
+          }
+        }
+      },
+      "SearchInstance": {
+        "type": "object",
+        "description": "An instance the palette finds.",
+        "required": [
+          "name",
+          "namespace",
+          "kind",
+          "crd",
+          "template",
+          "state"
+        ],
+        "properties": {
+          "crd": {
+            "type": "string",
+            "description": "The kind's CRD name, `<plural>.<group>`."
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/InstanceState"
+          },
+          "template": {
+            "type": "string",
+            "description": "The template the kind comes from."
+          }
+        }
+      },
+      "SearchTemplate": {
+        "type": "object",
+        "description": "A template the palette finds.",
+        "required": [
+          "name",
+          "kind",
+          "group"
+        ],
+        "properties": {
+          "group": {
+            "type": "string",
+            "description": "The generated kind's group."
+          },
+          "kind": {
+            "type": "string",
+            "description": "The kind it generates."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "TemplateStatus": {
         "type": "string",
         "description": "Whether the controller accepted the template's current generation.",
@@ -1203,6 +2663,225 @@
           "rejected",
           "pending"
         ]
+      },
+      "TreeObject": {
+        "type": "object",
+        "description": "One object of the tree.",
+        "required": [
+          "depth",
+          "kind",
+          "name",
+          "group",
+          "health"
+        ],
+        "properties": {
+          "containers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For a pod, the names of its containers, whose logs can be read."
+          },
+          "depth": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How deep it is: 0 for an object the instance rendered.",
+            "minimum": 0
+          },
+          "group": {
+            "type": "string",
+            "description": "Its API group; empty for the core group."
+          },
+          "health": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Health",
+                "description": "Its health; null when its kind has none, or the person may not see\nit."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "initContainers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For a pod, the names of its init containers."
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The key of the item of a `forEach` manifest it was rendered for."
+          },
+          "kind": {
+            "type": "string"
+          },
+          "manifest": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The manifest that rendered it, for one the instance rendered."
+          },
+          "message": {
+            "type": "string",
+            "description": "Why, when it says."
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "Where it is, in a few words, such as `Running` or `2 of 2 ready`."
+          }
+        }
+      },
+      "Ui": {
+        "type": "object",
+        "description": "The UI hints of a template.",
+        "properties": {
+          "category": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Category",
+                "description": "What its instances are to the people who use them: apps, or what\napps use. It groups the list of what can be created, and an app's\ninstances show as apps."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UiColumn"
+            },
+            "description": "The columns of the instance list, in order, which are also the\nprinter columns of the generated kind."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "One sentence on what an instance is, shown where people pick what to\ncreate."
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UiGroup"
+            },
+            "description": "The form's groups, in order, each with its parameters."
+          },
+          "icon": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Icon",
+                "description": "The icon its instances show; without it, a generic one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "layout": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Layout",
+                "description": "How the form shows its groups; without it, one under another."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outputs": {
+            "type": "object",
+            "description": "How the instance's view shows each output, by its key.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/OutputHint"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The template's name as people read it, such as `Postgres` or\n`Web app`; without it, the generated kind's name."
+          },
+          "widgets": {
+            "type": "object",
+            "description": "The widget of each parameter, by its name.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Widget"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "UiColumn": {
+        "type": "object",
+        "description": "A column of the instance list and of `kubectl get`: a name, and the\nparameter it shows, as `${params.<path>}`.",
+        "required": [
+          "name",
+          "value"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The column's name, plain text."
+          },
+          "value": {
+            "type": "string",
+            "description": "The parameter it shows: one expression, `${params.<path>}`."
+          }
+        }
+      },
+      "UiGroup": {
+        "type": "object",
+        "description": "A group of the form: a title and the parameters it shows, in order.",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "collapsed": {
+            "type": "boolean",
+            "description": "Whether the group shows folded, opened by a click, for parameters\nmost people leave as they are. The only section of a form never\nfolds."
+          },
+          "enabledWhen": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the group's parameters may be changed: one CEL expression,\n`${…}`, over `params`."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The top-level parameters it shows, by name."
+          },
+          "title": {
+            "type": "string",
+            "description": "The group's title, plain text."
+          },
+          "visibleWhen": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the group shows: one CEL expression, `${…}`, over `params`.\nA hidden group's parameters keep their defaults."
+          }
+        }
       },
       "Update": {
         "oneOf": [
@@ -1242,6 +2921,27 @@
                     "type": "string",
                     "enum": [
                       "instances"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PanelUpdate"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "panel"
                     ]
                   }
                 }
@@ -1329,6 +3029,72 @@
             "description": "The PersistentVolume it is bound to."
           }
         }
+      },
+      "Widget": {
+        "type": "object",
+        "description": "How the form shows one parameter.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "enabledWhen": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the parameter may be changed: one CEL expression, `${…}`, over\n`params`."
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For `clusterPicker`: the kind of the objects it picks from:\n`StorageClass`, `Secret`, `ConfigMap`, or a kind a template\ngenerates."
+          },
+          "labels": {
+            "type": "object",
+            "description": "For `radio` and `select`: the label of each value of the\nparameter's enum, plain text.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "step": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "For `slider`: the step between two values; 1 without it."
+          },
+          "type": {
+            "$ref": "#/components/schemas/WidgetType",
+            "description": "The widget."
+          },
+          "visibleWhen": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the parameter shows: one CEL expression, `${…}`, over\n`params`. A hidden parameter keeps its default."
+          }
+        }
+      },
+      "WidgetType": {
+        "type": "string",
+        "description": "The widgets the form has.",
+        "enum": [
+          "text",
+          "textarea",
+          "number",
+          "slider",
+          "toggle",
+          "radio",
+          "select",
+          "clusterPicker"
+        ]
       },
       "Workload": {
         "type": "object",

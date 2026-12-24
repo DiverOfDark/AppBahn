@@ -188,6 +188,30 @@ fn lint_shows_an_invalid_parameter_schema_at_its_line() {
 }
 
 #[test]
+fn lint_passes_outputs_from_a_secret_and_refuses_one_that_gives_no_map() {
+    let dir = Dir::new();
+    let listing = DATABASE.replace(
+        "    password: ${secret(db.status.secretName).password}\n",
+        "    password: ${secret(db.status.secretName).password}\noutputsFrom: ${secret(db.status.secretName)}\n",
+    );
+    let listing = listing.replace("\noutputsFrom", "\n  outputsFrom");
+    let run = lint(&dir, &listing);
+    assert_eq!((run.code, run.stdout.as_str()), (0, ""), "{}", run.stderr);
+    let (line, _, message) = fault(
+        &dir,
+        &listing.replace(
+            "outputsFrom: ${secret(db.status.secretName)}",
+            "outputsFrom: ${params.size}",
+        ),
+    );
+    assert_eq!(line, 44, "{message}");
+    assert!(
+        message.starts_with("InvalidOutput: outputsFrom"),
+        "{message}"
+    );
+}
+
+#[test]
 fn lint_shows_an_expression_that_does_not_type_check_at_its_line() {
     let dir = Dir::new();
     let (line, column, message) = fault(

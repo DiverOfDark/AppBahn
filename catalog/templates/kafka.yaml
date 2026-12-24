@@ -1,3 +1,5 @@
+{{- if include "appbahn-templates.on" (list .Values.templates "kafka") }}
+---
 # An Apache Kafka cluster on Strimzi, in KRaft mode: one `Kafka` and one
 # `KafkaNodePool` of nodes that are both controllers and brokers per
 # instance, and the address of its TLS listener and the CA certificate of
@@ -65,7 +67,7 @@ spec:
           name: ${resource.metadata.name}
         spec:
           kafka:
-            version: "${{'4.2': '4.2.2', '4.3': '4.3.2'}[params.version]}"
+            version: "{{ "${{" }}'4.2': '4.2.2', '4.3': '4.3.2'}[params.version]}"
             listeners:
               - name: tls
                 port: 9093
@@ -102,10 +104,10 @@ spec:
           roles: [controller, broker]
           resources:
             requests:
-              cpu: "${{'small': '250m', 'medium': '1', 'large': '2'}[params.size]}"
-              memory: "${{'small': '1Gi', 'medium': '4Gi', 'large': '8Gi'}[params.size]}"
+              cpu: "{{ "${{" }}'small': '250m', 'medium': '1', 'large': '2'}[params.size]}"
+              memory: "{{ "${{" }}'small': '1Gi', 'medium': '4Gi', 'large': '8Gi'}[params.size]}"
             limits:
-              memory: "${{'small': '1Gi', 'medium': '4Gi', 'large': '8Gi'}[params.size]}"
+              memory: "{{ "${{" }}'small': '1Gi', 'medium': '4Gi', 'large': '8Gi'}[params.size]}"
           # One volume per node for the log and the cluster's metadata. One
           # expression, so that `class` is left out when `storageClass` is
           # empty: the cluster's default class applies. Strimzi owns the
@@ -115,7 +117,7 @@ spec:
             type: jbod
             volumes:
               - >-
-                ${{
+                {{ "${{" }}
                   'id': 0,
                   'type': 'persistent-claim',
                   'size': params.storage,
@@ -133,3 +135,12 @@ spec:
   outputs:
     bootstrap: ${cluster.status.listeners.filter(l, l.name == 'tls')[0].bootstrapServers}
     ca.crt: ${secret(cluster.metadata.name + '-cluster-ca-cert')['ca.crt']}
+  ui:
+    title: Kafka
+    description: An Apache Kafka cluster
+    icon: stream
+    category: messaging
+    outputs:
+      bootstrap: { label: Bootstrap servers, order: 1, copy: true }
+      ca.crt: { label: CA certificate, order: 2, masked: true, copy: true }
+{{- end }}

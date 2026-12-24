@@ -1,13 +1,22 @@
+{{- /* The bucket-garage template, with the values of .Values.bucketGarage:
+the GarageCluster its buckets and keys are in, and its outputs' endpoint
+and region. Values it cannot use fail the install. */ -}}
+{{- if include "appbahn-templates.on" (list .Values.templates "bucket-garage") }}
+{{- $v := .Values.bucketGarage }}
+{{- include "appbahn-templates.name" (list "bucketGarage.cluster.name" $v.cluster.name) }}
+{{- include "appbahn-templates.name" (list "bucketGarage.cluster.namespace" $v.cluster.namespace) }}
+{{- include "appbahn-templates.url" (list "bucketGarage.endpoint" $v.endpoint) }}
+{{- include "appbahn-templates.region" (list "bucketGarage.region" $v.region) }}
+---
 # A bucket on Garage, through the Garage operator: one `GarageBucket` per
 # instance, and one `GarageKey` that may read and write it and nothing
 # else, whose credentials land in a binding Secret that follows the
 # contract s3/v1.
 #
-# The platform runs the Garage cluster: a `GarageCluster` named `garage` in
-# the namespace `garage`, serving S3 on its default port and region, and a
-# `GarageReferenceGrant` there that lets `GarageBucket`s and `GarageKey`s
-# of the app namespaces use it. A platform that runs Garage elsewhere
-# changes `clusterRef`, `endpoint` and `region` here.
+# The platform runs the Garage cluster: the `GarageCluster` the chart's
+# value `bucketGarage.cluster` names, serving S3 at `bucketGarage.endpoint`
+# in the region `bucketGarage.region`, and a `GarageReferenceGrant` there
+# that lets `GarageBucket`s and `GarageKey`s of the app namespaces use it.
 #
 # Garage names buckets across the whole cluster, so the bucket is named
 # `<namespace>-<instance>`, cut to 54 characters, and the first 8 hex digits
@@ -38,7 +47,7 @@ spec:
       kind: GarageBucket
     - apiVersion: garage.rajsingh.info/v1beta1
       kind: GarageKey
-  installHint: "Install the Garage operator and a Garage cluster named garage in the namespace garage: https://appbahn.cloud/docs/reference/buckets/"
+  installHint: "Install the Garage operator and a Garage cluster named {{ $v.cluster.name }} in the namespace {{ $v.cluster.namespace }}: https://appbahn.cloud/docs/reference/buckets/"
   deletionPolicies: [Retain]
   parameters:
     type: object
@@ -64,8 +73,8 @@ spec:
           name: ${resource.metadata.name}
         spec:
           clusterRef:
-            name: garage
-            namespace: garage
+            name: {{ $v.cluster.name | toJson }}
+            namespace: {{ $v.cluster.namespace | toJson }}
           globalAlias: >-
             ${(size(resource.metadata.__namespace__ + '-' + resource.metadata.name) > 54
                 ? (resource.metadata.__namespace__ + '-' + resource.metadata.name).substring(0, 54)
@@ -83,8 +92,8 @@ spec:
           name: ${resource.metadata.name}
         spec:
           clusterRef:
-            name: garage
-            namespace: garage
+            name: {{ $v.cluster.name | toJson }}
+            namespace: {{ $v.cluster.namespace | toJson }}
           bucketPermissions:
             - bucketRef:
                 name: ${bucket.metadata.name}
@@ -110,9 +119,22 @@ spec:
   provides:
     - s3/v1
   outputs:
-    endpoint: http://garage.garage.svc:3900
-    region: garage
+    endpoint: {{ $v.endpoint | toJson }}
+    region: {{ $v.region | toJson }}
     bucket: ${bucket.spec.globalAlias}
     authMode: keys
     accessKeyId: ${secret(resource.metadata.name + '-garage-key').accessKeyId}
     secretAccessKey: ${secret(resource.metadata.name + '-garage-key').secretAccessKey}
+  ui:
+    title: Bucket
+    description: S3-compatible object storage on Garage
+    icon: bucket
+    category: data
+    outputs:
+      endpoint: { label: Endpoint, order: 1, copy: true }
+      region: { label: Region, order: 2 }
+      bucket: { label: Bucket, order: 3, copy: true }
+      authMode: { label: Authentication, order: 4 }
+      accessKeyId: { label: Access key ID, order: 5, masked: true, copy: true }
+      secretAccessKey: { label: Secret access key, order: 6, masked: true, copy: true }
+{{- end }}

@@ -42,6 +42,9 @@ controller:
       memory: 64Mi
     limits:
       memory: 512Mi
+  # Annotations on the pod, such as those a tool that swaps the image in
+  # reads.
+  podAnnotations: {}
   nodeSelector: {}
   tolerations: []
   affinity: {}
@@ -105,6 +108,9 @@ ui:
       memory: 64Mi
     limits:
       memory: 256Mi
+  # Annotations on the pod, such as those a tool that swaps the image in
+  # reads.
+  podAnnotations: {}
   nodeSelector: {}
   tolerations: []
   affinity: {}
@@ -112,7 +118,8 @@ ui:
 # The curated templates and contracts, as the chart appbahn-templates of the
 # same release installs them: off unless enabled. Its own values go here too:
 # `templates` and `contracts` to turn some off, `volumeTiers` to set up the
-# tiers of volumes and their StorageClasses, `additionalObjects` to add your
-# own.
+# tiers of volumes and their StorageClasses, `webapp`, `bucketCeph`,
+# `bucketGarage` and `bucketSeaweedfs` for the names of your cluster's
+# domain, issuers and object stores, `additionalObjects` to add your own.
 catalog:
   enabled: false

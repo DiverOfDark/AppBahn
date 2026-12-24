@@ -23,6 +23,9 @@ spec:
         {{- include "appbahn.ui.labels" . | nindent 8 }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/ui-configmap.yaml") . | sha256sum }}
+        {{- with .Values.ui.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
       serviceAccountName: appbahn-ui
       {{- if .Values.ui.hostNetwork }}

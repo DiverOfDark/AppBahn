@@ -5,12 +5,12 @@
 //! Each generated kind gets two such ClusterRoles, one to read its instances
 //! and one to change them, so a binding to a built-in role made before a kind
 //! existed covers that kind as soon as it is generated. The reading role also
-//! joins the UI's read-only role, as does the role that reads the kinds
-//! templates observe.
+//! joins the UI's read-only role, as do the roles that read the kinds
+//! templates observe and render.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use appbahn_api::{AGGREGATE_TO_UI, CrdIdentity, MANAGED_BY, MANAGER, OBSERVED_ROLE};
+use appbahn_api::{AGGREGATE_TO_UI, CrdIdentity, MANAGED_BY, MANAGER};
 use k8s_openapi::api::rbac::v1::ClusterRole;
 use serde_json::{Value, json};
 
@@ -80,9 +80,10 @@ pub fn for_kind(template: &str, crd: &CrdIdentity) -> Vec<ClusterRole> {
     ]
 }
 
-/// The ClusterRole that reads the kinds templates observe, given as their
-/// plurals by group, and nothing else; it joins the UI's read-only role.
-pub fn observed(plurals: &BTreeMap<String, BTreeSet<String>>) -> ClusterRole {
+/// The ClusterRole `name` that reads the kinds templates observe or render,
+/// given as their plurals by group, and nothing else; it joins the UI's
+/// read-only role.
+pub fn ui_reads(name: &str, plurals: &BTreeMap<String, BTreeSet<String>>) -> ClusterRole {
     let rules: Vec<Value> = plurals
         .iter()
         .map(|(group, plurals)| {
@@ -95,7 +96,7 @@ pub fn observed(plurals: &BTreeMap<String, BTreeSet<String>>) -> ClusterRole {
         .collect();
     cluster_role(json!({
         "metadata": {
-            "name": OBSERVED_ROLE,
+            "name": name,
             "labels": {MANAGED_BY: MANAGER, AGGREGATE_TO_UI: "true"},
         },
         "rules": rules,

@@ -1,3 +1,5 @@
+{{- if include "appbahn-templates.on" (list .Values.templates "cache") }}
+---
 # A Valkey cache on the official Valkey operator: one `ValkeyCluster` of a
 # single server per instance, so clients connect as to one server, and its
 # address and password in a binding Secret that follows the contract
@@ -62,16 +64,16 @@ spec:
             enabled: false
           resources:
             requests:
-              cpu: "${{'small': '100m', 'medium': '500m', 'large': '1'}[params.size]}"
-              memory: "${{'small': '256Mi', 'medium': '1Gi', 'large': '4Gi'}[params.size]}"
+              cpu: "{{ "${{" }}'small': '100m', 'medium': '500m', 'large': '1'}[params.size]}"
+              memory: "{{ "${{" }}'small': '256Mi', 'medium': '1Gi', 'large': '4Gi'}[params.size]}"
             limits:
-              memory: "${{'small': '256Mi', 'medium': '1Gi', 'large': '4Gi'}[params.size]}"
+              memory: "{{ "${{" }}'small': '256Mi', 'medium': '1Gi', 'large': '4Gi'}[params.size]}"
           # Three quarters of the memory is for data, the rest for the server
           # itself and for rewriting the append-only file. Without
           # persistence it is a cache and evicts the least recently used keys
           # when full; with it, it refuses writes instead.
           config:
-            maxmemory: "${{'small': '192mb', 'medium': '768mb', 'large': '3gb'}[params.size]}"
+            maxmemory: "{{ "${{" }}'small': '192mb', 'medium': '768mb', 'large': '3gb'}[params.size]}"
             maxmemory-policy: "${params.persistence ? 'noeviction' : 'allkeys-lru'}"
             appendonly: "${params.persistence ? 'yes' : 'no'}"
           # The operator reads the field's presence as a volume, which it
@@ -98,3 +100,13 @@ spec:
     host: valkey-${valkey.metadata.name}
     port: "6379"
     password: ${secret(password.metadata.name).password}
+  ui:
+    title: Cache
+    description: A Valkey cache that Redis clients talk to
+    icon: cache
+    category: data
+    outputs:
+      host: { label: Host, order: 1, copy: true }
+      port: { label: Port, order: 2 }
+      password: { label: Password, order: 3, masked: true, copy: true }
+{{- end }}

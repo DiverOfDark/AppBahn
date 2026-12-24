@@ -9,6 +9,8 @@ Packaging:
 - `Cargo.toml` is written by hand instead of the normalized one crates.io
   ships: no examples, `publish = false`, and `[lints] workspace = true`, so
   the backend's lints cover the crate.
+- `regex` is built without its `perf` feature: slower matching, half the
+  regex code in the WebAssembly module.
 - `LICENSE-MIT` and `LICENSE-APACHE` are the texts of the fork's repository
   (github.com/nodeve-com/cel-core), which the published crate leaves out.
 
@@ -46,6 +48,11 @@ Packaging:
   database gives the offset of an IANA zone. `Timestamp::to_datetime_utc`
   returns those fields, and `Timestamp::from_datetime`,
   `Duration::to_chrono` and `Duration::from_chrono` are removed.
+- The time zone database is the feature `tzdb`, on by default. A build
+  without it (the WebAssembly module, which a browser downloads) takes a
+  named zone's offsets from its host: `time::set_zone_offsets` registers a
+  function from a name and an instant to an offset, which `parse_timezone`
+  asks after the database and the fixed offsets.
 
 ## Limits
 

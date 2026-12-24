@@ -55,11 +55,13 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: package.json
-      # The binary embeds the web app.
+      # The binary embeds the web app, whose form loads the CEL engine's
+      # WebAssembly module.
       - name: Build the web app
         run: |
+          (cd backend && cargo build --locked --profile wasm -p appbahn-cel-wasm --target wasm32-unknown-unknown)
           pnpm install --frozen-lockfile
-          pnpm --filter frontend build
+          APPBAHN_CEL_WASM="$PWD/backend/target/wasm32-unknown-unknown/wasm/appbahn_cel_wasm.wasm" pnpm --filter frontend build
       - name: Build
         working-directory: backend
         env:
@@ -132,7 +134,7 @@ jobs:
           version: v0.77.0
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          version: v4.3.2
+          version: v4.3.3
       - name: Build the images
         env:
           GH_TOKEN: ${{ github.token }}

@@ -20,8 +20,8 @@ use appbahn_api::{ContractRef, is_dns_label};
 use appbahn_cel::Type;
 use serde_json::{Map, Value, json};
 
-use crate::secrets::Read;
 use crate::slots::Filled;
+use appbahn_cel::Read;
 
 /// The variable expressions read the references from.
 pub const REFS: &str = "refs";
@@ -340,9 +340,9 @@ pub fn strip(schema: &mut Value) {
 mod tests {
     use super::*;
     use crate::check::reason;
-    use crate::secrets::reads_past_keys;
     use crate::{Renderer, check, check_contracts, spec_schema};
     use appbahn_api::{ContractSpec, ResourceTemplateSpec};
+    use appbahn_cel::reads_past_keys;
     use std::sync::LazyLock;
 
     static TOY: LazyLock<ContractSpec> = LazyLock::new(|| {

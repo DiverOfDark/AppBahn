@@ -26,7 +26,7 @@ use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomRe
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
 use k8s_openapi::jiff::Timestamp;
 use kube::api::{Patch, PatchParams, PostParams};
-use kube::runtime::controller::Action;
+use kube::runtime::controller::{Action, Error as RunError};
 use kube::runtime::reflector::{self, ObjectRef, Store};
 use kube::runtime::{Controller, WatchStreamExt, watcher};
 use kube::{Api, Client, Error, ResourceExt};
@@ -39,6 +39,7 @@ use crate::crd;
 use crate::instances::Kinds;
 use crate::rbac;
 use crate::requirements::{self, Installed};
+use crate::watching::Failures;
 use appbahn_template::{Rejection, check, check_contracts};
 
 /// The reasons the reconciler gives, besides those of the check.
@@ -82,13 +83,15 @@ pub(crate) async fn contracts(
     .touched_objects();
     tokio::spawn(async move {
         let mut stream = std::pin::pin!(stream);
+        let mut failures = Failures::new("watching contracts");
         while let Some(event) = stream.next().await {
             match event {
                 // Nobody may be listening yet, or any more.
                 Ok(contract) => {
+                    failures.worked();
                     let _ = changed_tx.send(contract.name_any());
                 }
-                Err(error) => tracing::warn!(%error, "watching contracts failed"),
+                Err(error) => failures.failed(&error),
             }
         }
     });
@@ -144,7 +147,18 @@ pub async fn run(client: Client) {
         client.clone(),
         store.clone(),
     ));
-    tokio::spawn(crate::observed::run(client.clone(), installed.clone()));
+    tokio::spawn(crate::observed::run(
+        client.clone(),
+        installed.clone(),
+        appbahn_api::OBSERVED_ROLE,
+        crate::observed::wanted,
+    ));
+    tokio::spawn(crate::observed::run(
+        client.clone(),
+        installed.clone(),
+        appbahn_api::RENDERED_ROLE,
+        crate::observed::rendered,
+    ));
     let context = Arc::new(Context {
         kinds: Kinds::new(
             client.clone(),
@@ -182,7 +196,7 @@ pub async fn run(client: Client) {
             .collect();
         futures::stream::iter(concerned)
     });
-    controller
+    let results = controller
         .reconcile_on(served)
         .reconcile_on(contracted)
         // An edit to a generated CRD, its labels included, wakes the
@@ -200,22 +214,28 @@ pub async fn run(client: Client) {
                 .collect::<Vec<_>>()
         })
         .shutdown_on_signal()
-        .run(reconcile, error_policy, context)
-        .for_each(|result| async move {
-            match result {
-                Ok((template, _)) => tracing::debug!(template = %template.name, "reconciled"),
-                // A template deleted while queued: nothing to do.
-                Err(kube::runtime::controller::Error::ObjectNotFound(template)) => {
-                    tracing::debug!(%template, "deleted before its reconcile");
-                }
-                Err(error) => tracing::warn!(%error, "reconcile failed"),
+        .run(reconcile, error_policy, context);
+    let mut results = std::pin::pin!(results);
+    // As for instances: the queue merges several watches, so only a pause
+    // in the failures ends one.
+    let mut failures = Failures::new("watching templates and what they generate");
+    while let Some(result) = results.next().await {
+        match result {
+            Ok((template, _)) => tracing::debug!(template = %template.name, "reconciled"),
+            // A template deleted while queued: nothing to do.
+            Err(RunError::ObjectNotFound(template)) => {
+                tracing::debug!(%template, "deleted before its reconcile");
             }
-        })
-        .await;
+            // The error policy logged it.
+            Err(RunError::ReconcilerFailed(..)) => {}
+            Err(RunError::QueueError(error)) => failures.failed(&error),
+            Err(error) => tracing::warn!(%error, "reconcile failed"),
+        }
+    }
 }
 
 fn error_policy(_: Arc<ResourceTemplate>, error: &Error, _: Arc<Context>) -> Action {
-    tracing::warn!(%error, "retrying");
+    crate::log_retry(error, "a template's reconcile failed; retrying");
     Action::requeue(crate::retry())
 }
 

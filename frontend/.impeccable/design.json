@@ -1,0 +1,605 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-22T01:34:24+00:00",
+  "title": "Design System: AppBahn",
+  "extensions": {
+    "colorMeta": {
+      "bg-base": {
+        "role": "neutral",
+        "displayName": "Panel",
+        "canonical": "oklch(13% 0.01 260)",
+        "light": "oklch(97% 0.005 80)",
+        "usage": "Page background, the bottom of the 4-layer stack, and the inside of inputs. Light: warm off-white.",
+        "tonalRamp": [
+          "oklch(15% 0.005 260)",
+          "oklch(25% 0.006 260)",
+          "oklch(35% 0.007 260)",
+          "oklch(45% 0.008 260)",
+          "oklch(55% 0.009 260)",
+          "oklch(70% 0.009 260)",
+          "oklch(85% 0.007 260)",
+          "oklch(95% 0.006 260)"
+        ]
+      },
+      "bg-surface": {
+        "role": "neutral",
+        "displayName": "Bench",
+        "canonical": "oklch(17% 0.008 260)",
+        "light": "oklch(95% 0.005 80)",
+        "usage": "Cards, sidebar, panels; table row hover.",
+        "tonalRamp": [
+          "oklch(15% 0.004 260)",
+          "oklch(25% 0.005 260)",
+          "oklch(35% 0.006 260)",
+          "oklch(45% 0.007 260)",
+          "oklch(55% 0.008 260)",
+          "oklch(70% 0.007 260)",
+          "oklch(85% 0.006 260)",
+          "oklch(95% 0.005 260)"
+        ]
+      },
+      "bg-raised": {
+        "role": "neutral",
+        "displayName": "Lever",
+        "canonical": "oklch(22% 0.008 80)",
+        "light": "oklch(92% 0.008 80)",
+        "usage": "Hover on bg-surface; active nav item; selected row.",
+        "tonalRamp": [
+          "oklch(15% 0.004 80)",
+          "oklch(25% 0.005 80)",
+          "oklch(35% 0.006 80)",
+          "oklch(45% 0.007 80)",
+          "oklch(55% 0.008 80)",
+          "oklch(70% 0.007 80)",
+          "oklch(85% 0.006 80)",
+          "oklch(95% 0.005 80)"
+        ]
+      },
+      "bg-overlay": {
+        "role": "neutral",
+        "displayName": "Overlay",
+        "canonical": "oklch(25% 0.01 260)",
+        "light": "oklch(100% 0 0)",
+        "usage": "Floating surfaces: modals, dropdowns, command palette (with shadow-float).",
+        "tonalRamp": [
+          "oklch(15% 0.005 260)",
+          "oklch(25% 0.006 260)",
+          "oklch(35% 0.007 260)",
+          "oklch(45% 0.008 260)",
+          "oklch(55% 0.009 260)",
+          "oklch(70% 0.009 260)",
+          "oklch(85% 0.007 260)",
+          "oklch(95% 0.006 260)"
+        ]
+      },
+      "text-primary": {
+        "role": "neutral",
+        "displayName": "Plate White",
+        "canonical": "oklch(93% 0.005 80)",
+        "light": "oklch(20% 0.01 260)",
+        "usage": "Body copy, headings, values on every bg- layer.",
+        "tonalRamp": [
+          "oklch(15% 0.002 80)",
+          "oklch(25% 0.003 80)",
+          "oklch(35% 0.004 80)",
+          "oklch(45% 0.004 80)",
+          "oklch(55% 0.005 80)",
+          "oklch(70% 0.004 80)",
+          "oklch(85% 0.004 80)",
+          "oklch(95% 0.003 80)"
+        ]
+      },
+      "text-secondary": {
+        "role": "neutral",
+        "displayName": "Engraving",
+        "canonical": "oklch(74% 0.01 260)",
+        "light": "oklch(40% 0.01 260)",
+        "usage": "Secondary text, set at weight 300 (hierarchy by weight, not colour), on every bg- layer. Dark lifted to 74% to stay a clear step above text-tertiary.",
+        "tonalRamp": [
+          "oklch(15% 0.005 260)",
+          "oklch(25% 0.006 260)",
+          "oklch(35% 0.007 260)",
+          "oklch(45% 0.008 260)",
+          "oklch(55% 0.009 260)",
+          "oklch(70% 0.009 260)",
+          "oklch(85% 0.007 260)",
+          "oklch(95% 0.006 260)"
+        ]
+      },
+      "text-tertiary": {
+        "role": "neutral",
+        "displayName": "Stencil",
+        "canonical": "oklch(65% 0.01 260)",
+        "light": "oklch(49% 0.01 260)",
+        "usage": "Labels, timestamps, column headers on every bg- layer. Contrast on base / surface / raised / overlay: dark 6.2 / 5.9 / 5.3 / 4.9, light 5.7 / 5.4 / 4.9 / 6.2. A step below text-secondary.",
+        "tonalRamp": [
+          "oklch(15% 0.005 260)",
+          "oklch(25% 0.006 260)",
+          "oklch(35% 0.007 260)",
+          "oklch(45% 0.008 260)",
+          "oklch(55% 0.009 260)",
+          "oklch(70% 0.009 260)",
+          "oklch(85% 0.007 260)",
+          "oklch(95% 0.006 260)"
+        ]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "Signal Amber",
+        "canonical": "oklch(80% 0.16 80)",
+        "light": "oklch(65% 0.16 80)",
+        "usage": "Signal amber, the one accent: primary buttons, links, focus ring, active nav border, pipeline fill.",
+        "tonalRamp": [
+          "oklch(15% 0.076 80)",
+          "oklch(25% 0.095 80)",
+          "oklch(35% 0.113 80)",
+          "oklch(45% 0.132 80)",
+          "oklch(55% 0.151 80)",
+          "oklch(70% 0.141 80)",
+          "oklch(85% 0.113 80)",
+          "oklch(95% 0.095 80)"
+        ]
+      },
+      "accent-hover": {
+        "role": "primary",
+        "displayName": "Lit Amber",
+        "canonical": "oklch(85% 0.18 80)",
+        "light": "oklch(60% 0.18 80)",
+        "usage": "Hover on accent fills.",
+        "tonalRamp": [
+          "oklch(15% 0.086 80)",
+          "oklch(25% 0.106 80)",
+          "oklch(35% 0.127 80)",
+          "oklch(45% 0.148 80)",
+          "oklch(55% 0.169 80)",
+          "oklch(70% 0.159 80)",
+          "oklch(85% 0.127 80)",
+          "oklch(95% 0.106 80)"
+        ]
+      },
+      "accent-muted": {
+        "role": "primary",
+        "displayName": "Amber Shade",
+        "canonical": "oklch(45% 0.08 80)",
+        "light": "oklch(88% 0.06 80)",
+        "usage": "Accent badge borders, avatar fill, clearspace guides.",
+        "tonalRamp": [
+          "oklch(15% 0.038 80)",
+          "oklch(25% 0.047 80)",
+          "oklch(35% 0.057 80)",
+          "oklch(45% 0.066 80)",
+          "oklch(55% 0.075 80)",
+          "oklch(70% 0.071 80)",
+          "oklch(85% 0.057 80)",
+          "oklch(95% 0.047 80)"
+        ]
+      },
+      "accent-fg": {
+        "role": "primary",
+        "displayName": "Lamp Black",
+        "canonical": "oklch(15% 0.01 80)",
+        "light": "oklch(15% 0.01 80)",
+        "usage": "Text on accent fills (primary buttons) in both themes: 10.4:1 on dark accent; 6.0:1 on light accent and 4.9:1 on light accent-hover.",
+        "tonalRamp": [
+          "oklch(15% 0.005 80)",
+          "oklch(25% 0.006 80)",
+          "oklch(35% 0.007 80)",
+          "oklch(45% 0.008 80)",
+          "oklch(55% 0.009 80)",
+          "oklch(70% 0.009 80)",
+          "oklch(85% 0.007 80)",
+          "oklch(95% 0.006 80)"
+        ]
+      },
+      "accent-text": {
+        "role": "primary",
+        "displayName": "Amber Ink",
+        "canonical": "oklch(80% 0.16 80)",
+        "light": "oklch(51% 0.12 70)",
+        "usage": "Accent as text or a thin line: links, focus ring, active nav text. 4.5:1 on every bg- layer; light is darker than accent, which only reaches 3:1 as a fill.",
+        "tonalRamp": [
+          "oklch(15% 0.076 80)",
+          "oklch(25% 0.095 80)",
+          "oklch(35% 0.113 80)",
+          "oklch(45% 0.132 80)",
+          "oklch(55% 0.151 80)",
+          "oklch(70% 0.141 80)",
+          "oklch(85% 0.113 80)",
+          "oklch(95% 0.095 80)"
+        ]
+      },
+      "status-ready": {
+        "role": "status",
+        "displayName": "Green Signal",
+        "canonical": "oklch(70% 0.14 145)",
+        "light": "oklch(58.5% 0.14 145)",
+        "usage": "Status READY (green signal). Always dot + word. 3:1 or more on every bg- layer in both themes.",
+        "tonalRamp": [
+          "oklch(15% 0.067 145)",
+          "oklch(25% 0.083 145)",
+          "oklch(35% 0.099 145)",
+          "oklch(45% 0.116 145)",
+          "oklch(55% 0.132 145)",
+          "oklch(70% 0.124 145)",
+          "oklch(85% 0.099 145)",
+          "oklch(95% 0.083 145)"
+        ]
+      },
+      "status-degraded": {
+        "role": "status",
+        "displayName": "Caution Amber",
+        "canonical": "oklch(75% 0.14 80)",
+        "light": "oklch(60% 0.14 80)",
+        "usage": "Status DEGRADED (caution); warning log border. 3:1 or more on every bg- layer in both themes.",
+        "tonalRamp": [
+          "oklch(15% 0.067 80)",
+          "oklch(25% 0.083 80)",
+          "oklch(35% 0.099 80)",
+          "oklch(45% 0.116 80)",
+          "oklch(55% 0.132 80)",
+          "oklch(70% 0.124 80)",
+          "oklch(85% 0.099 80)",
+          "oklch(95% 0.083 80)"
+        ]
+      },
+      "status-error": {
+        "role": "status",
+        "displayName": "Stop Red",
+        "canonical": "oklch(65% 0.18 25)",
+        "light": "oklch(52.5% 0.18 25)",
+        "usage": "Status ERROR (stop signal); destructive button text (4.5:1 on every bg- layer); input error border.",
+        "tonalRamp": [
+          "oklch(15% 0.086 25)",
+          "oklch(25% 0.106 25)",
+          "oklch(35% 0.127 25)",
+          "oklch(45% 0.148 25)",
+          "oklch(55% 0.169 25)",
+          "oklch(70% 0.159 25)",
+          "oklch(85% 0.127 25)",
+          "oklch(95% 0.106 25)"
+        ]
+      },
+      "status-pending": {
+        "role": "status",
+        "displayName": "Queue Blue",
+        "canonical": "oklch(65% 0.10 260)",
+        "light": "oklch(60% 0.10 260)",
+        "usage": "Status PENDING (queued, preparing); pulses at 1.4s. 3:1 or more on every bg- layer in both themes.",
+        "tonalRamp": [
+          "oklch(15% 0.048 260)",
+          "oklch(25% 0.059 260)",
+          "oklch(35% 0.071 260)",
+          "oklch(45% 0.083 260)",
+          "oklch(55% 0.094 260)",
+          "oklch(70% 0.088 260)",
+          "oklch(85% 0.071 260)",
+          "oklch(95% 0.059 260)"
+        ]
+      },
+      "status-stopped": {
+        "role": "status",
+        "displayName": "Dark Lamp",
+        "canonical": "oklch(54% 0.01 260)",
+        "light": "oklch(50% 0.01 260)",
+        "usage": "Status STOPPED: hollow 1.5px ring, never a fill. 3:1 or more on every bg- layer in both themes.",
+        "tonalRamp": [
+          "oklch(15% 0.005 260)",
+          "oklch(25% 0.006 260)",
+          "oklch(35% 0.007 260)",
+          "oklch(45% 0.008 260)",
+          "oklch(55% 0.009 260)",
+          "oklch(70% 0.009 260)",
+          "oklch(85% 0.007 260)",
+          "oklch(95% 0.006 260)"
+        ]
+      },
+      "status-building": {
+        "role": "status",
+        "displayName": "Work Blue",
+        "canonical": "oklch(70% 0.12 260)",
+        "light": "oklch(55% 0.14 260)",
+        "usage": "Status BUILDING; info log border; pulses at 1.4s. 3:1 or more on every bg- layer in both themes.",
+        "tonalRamp": [
+          "oklch(15% 0.057 260)",
+          "oklch(25% 0.071 260)",
+          "oklch(35% 0.085 260)",
+          "oklch(45% 0.099 260)",
+          "oklch(55% 0.113 260)",
+          "oklch(70% 0.106 260)",
+          "oklch(85% 0.085 260)",
+          "oklch(95% 0.071 260)"
+        ]
+      },
+      "border": {
+        "role": "neutral",
+        "displayName": "Track Line",
+        "canonical": "oklch(25% 0.005 260)",
+        "light": "oklch(88% 0.005 260)",
+        "usage": "Quiet 1px border: cards, inputs, table track lines.",
+        "tonalRamp": [
+          "oklch(15% 0.002 260)",
+          "oklch(25% 0.003 260)",
+          "oklch(35% 0.004 260)",
+          "oklch(45% 0.004 260)",
+          "oklch(55% 0.005 260)",
+          "oklch(70% 0.004 260)",
+          "oklch(85% 0.004 260)",
+          "oklch(95% 0.003 260)"
+        ]
+      },
+      "border-strong": {
+        "role": "neutral",
+        "displayName": "Rail",
+        "canonical": "oklch(35% 0.005 260)",
+        "light": "oklch(75% 0.005 260)",
+        "usage": "Sectioning 1px border: table header rule, secondary buttons, pipeline track.",
+        "tonalRamp": [
+          "oklch(15% 0.002 260)",
+          "oklch(25% 0.003 260)",
+          "oklch(35% 0.004 260)",
+          "oklch(45% 0.004 260)",
+          "oklch(55% 0.005 260)",
+          "oklch(70% 0.004 260)",
+          "oklch(85% 0.004 260)",
+          "oklch(95% 0.003 260)"
+        ]
+      },
+      "border-control": {
+        "role": "neutral",
+        "displayName": "Control Edge",
+        "canonical": "oklch(54% 0.005 260)",
+        "light": "oklch(60% 0.005 260)",
+        "usage": "1px border that identifies a control: inputs, secondary buttons, checkboxes. 3:1 on every bg- layer; border and border-strong stay for cards, rules and track lines.",
+        "tonalRamp": [
+          "oklch(15% 0.002 260)",
+          "oklch(25% 0.003 260)",
+          "oklch(35% 0.004 260)",
+          "oklch(45% 0.004 260)",
+          "oklch(55% 0.005 260)",
+          "oklch(70% 0.004 260)",
+          "oklch(85% 0.004 260)",
+          "oklch(95% 0.003 260)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "h1": {
+        "displayName": "h1",
+        "purpose": "Page titles."
+      },
+      "h2": {
+        "displayName": "h2",
+        "purpose": "Section titles."
+      },
+      "h3": {
+        "displayName": "h3",
+        "purpose": "Sub-sections."
+      },
+      "h4": {
+        "displayName": "h4",
+        "purpose": "Table headers, panel groups."
+      },
+      "h5": {
+        "displayName": "h5",
+        "purpose": "Panel titles."
+      },
+      "body": {
+        "displayName": "body",
+        "purpose": "Default body copy (14px base)."
+      },
+      "body-secondary": {
+        "displayName": "body-secondary",
+        "purpose": "Secondary text: weight 300 in text-secondary."
+      },
+      "label": {
+        "displayName": "label",
+        "purpose": "Uppercase labels in text-tertiary; 12px is the floor."
+      },
+      "mono": {
+        "displayName": "mono",
+        "purpose": "IDs, slugs, hostnames, config values."
+      },
+      "log-line": {
+        "displayName": "log-line",
+        "purpose": "Log output, white-space: pre."
+      },
+      "status-tag": {
+        "displayName": "status-tag",
+        "purpose": "Uppercase status tags and badges."
+      }
+    },
+    "shadows": [
+      {
+        "name": "shadow-float",
+        "value": "0 8px 24px -4px oklch(0% 0 0 / 0.45), 0 2px 6px -2px oklch(0% 0 0 / 0.35)",
+        "light": "0 8px 24px -4px oklch(0% 0 0 / 0.12), 0 2px 6px -2px oklch(0% 0 0 / 0.08)",
+        "purpose": "Modals, dropdowns, command palette; never cards."
+      }
+    ],
+    "motion": [
+      {
+        "name": "control-transition",
+        "value": "color 120ms ease, background-color 120ms ease, border-color 120ms ease",
+        "purpose": "Links and buttons, only when motion is not reduced."
+      },
+      {
+        "name": "status-pulse",
+        "value": "1.4s ease-in-out infinite, opacity to 0.35",
+        "purpose": "PENDING and BUILDING dots, only when motion is not reduced."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "narrow",
+        "value": "640px",
+        "purpose": "Existing collapse kept working; phone layouts are not extended."
+      },
+      {
+        "name": "create-stack",
+        "value": "960px",
+        "purpose": "Create form and YAML preview stack into one column."
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one amber action on a screen.",
+      "html": "<button class=\"ds-btn ds-btn-primary\">Create instance</button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; gap: var(--space-1); height: var(--space-4); padding: 0 var(--space-2); border: 1px solid transparent; border-radius: var(--radius-btn); font: 500 var(--text-sm, 13px) / 1 var(--font-body); cursor: pointer; transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease; } .ds-btn:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; } .ds-btn:disabled { background: transparent; color: var(--text-tertiary); border-color: var(--border); cursor: not-allowed; } .ds-btn-primary { background: var(--accent); color: var(--accent-fg); } .ds-btn-primary:hover:not(:disabled) { background: var(--accent-hover); } .ds-btn-primary:active:not(:disabled) { background: var(--accent); }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "The default button and instance action links: outlined, amber on hover.",
+      "html": "<button class=\"ds-btn ds-btn-secondary\">Copy YAML</button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; gap: var(--space-1); height: var(--space-4); padding: 0 var(--space-2); border: 1px solid transparent; border-radius: var(--radius-btn); font: 500 var(--text-sm, 13px) / 1 var(--font-body); cursor: pointer; transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease; } .ds-btn:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; } .ds-btn:disabled { background: transparent; color: var(--text-tertiary); border-color: var(--border); cursor: not-allowed; } .ds-btn-secondary { background: transparent; color: var(--text-primary); border-color: var(--border-control); } .ds-btn-secondary:hover:not(:disabled), .ds-btn-secondary:active:not(:disabled) { color: var(--accent-text); border-color: var(--accent-text); }"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Toolbar button, such as Sign out in the top bar.",
+      "html": "<button class=\"ds-btn ds-btn-ghost\">Sign out</button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; gap: var(--space-1); height: var(--space-4); padding: 0 var(--space-2); border: 1px solid transparent; border-radius: var(--radius-btn); font: 500 var(--text-sm, 13px) / 1 var(--font-body); cursor: pointer; transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease; } .ds-btn:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; } .ds-btn:disabled { background: transparent; color: var(--text-tertiary); border-color: var(--border); cursor: not-allowed; } .ds-btn-ghost { background: transparent; color: var(--text-secondary); } .ds-btn-ghost:hover:not(:disabled), .ds-btn-ghost:active:not(:disabled) { background: var(--bg-raised); color: var(--text-primary); }"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "An action that destroys something, such as Delete and its confirmation.",
+      "html": "<button class=\"ds-btn ds-btn-danger\">Delete orders-db</button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; gap: var(--space-1); height: var(--space-4); padding: 0 var(--space-2); border: 1px solid transparent; border-radius: var(--radius-btn); font: 500 var(--text-sm, 13px) / 1 var(--font-body); cursor: pointer; transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease; } .ds-btn:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; } .ds-btn:disabled { background: transparent; color: var(--text-tertiary); border-color: var(--border); cursor: not-allowed; } .ds-btn-danger { background: transparent; color: var(--status-error); border-color: var(--status-error); } .ds-btn-danger:hover:not(:disabled), .ds-btn-danger:active:not(:disabled) { background: var(--bg-raised); }"
+    },
+    {
+      "name": "Icon Button",
+      "kind": "button",
+      "refersTo": "icon-button",
+      "description": "A 32px square holding one Lucide icon; its label is the tooltip.",
+      "html": "<button class=\"ds-icon-btn\" aria-label=\"Search (Ctrl+K)\" title=\"Search (Ctrl+K)\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/></svg></button>",
+      "css": ".ds-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: var(--radius-btn); background: transparent; color: var(--text-secondary); cursor: pointer; } .ds-icon-btn:hover, .ds-icon-btn:active { background: var(--bg-raised); color: var(--text-primary); } .ds-icon-btn:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }"
+    },
+    {
+      "name": "Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Form field from a template's schema: mono value, help and error under it.",
+      "html": "<label class=\"ds-field\"><span class=\"ds-field-name\">Storage <span class=\"ds-field-required\">Required</span></span><span class=\"ds-field-key\">storage</span><input class=\"ds-input\" value=\"10Gi\" aria-describedby=\"ds-help\"><span class=\"ds-field-help\" id=\"ds-help\">Size of the data volume.</span></label>",
+      "css": ".ds-field { display: flex; flex-direction: column; gap: var(--space-1); font: 400 14px / 1.5 var(--font-body); color: var(--text-primary); } .ds-field-name { font-weight: 500; } .ds-field-help { font-size: 13px; font-weight: 300; color: var(--text-secondary); } .ds-input { width: 100%; height: var(--space-4); padding: 0 var(--space-1); border: 1px solid var(--border-control); border-radius: var(--radius-input); background: var(--bg-base); color: var(--text-primary); font: 13px / 1.4 var(--font-mono); } .ds-input:hover { border-color: var(--text-tertiary); } .ds-input:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; } .ds-field-key { font: 13px / 1.5 var(--font-mono); color: var(--text-secondary); } .ds-field-required { margin-left: var(--space-1); font-size: 12px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-tertiary); }"
+    },
+    {
+      "name": "Status",
+      "kind": "chip",
+      "refersTo": "status",
+      "description": "A signal dot and its uppercase word, never colour alone.",
+      "html": "<span class=\"ds-status ds-ready\"><span class=\"ds-dot\"></span>READY</span> <span class=\"ds-status ds-pending\"><span class=\"ds-dot\"></span>PENDING</span> <span class=\"ds-status ds-error\"><span class=\"ds-dot\"></span>ERROR</span> <span class=\"ds-status ds-stopped\"><span class=\"ds-dot\"></span>STOPPED</span>",
+      "css": ".ds-status { display: inline-flex; align-items: center; gap: var(--space-1); margin-right: var(--space-2); font: 500 12px / 1 var(--font-body); letter-spacing: 0.08em; color: var(--text-primary); white-space: nowrap; } .ds-dot { width: 8px; height: 8px; border-radius: 4px; background: var(--signal); } .ds-ready { --signal: var(--status-ready); } .ds-error { --signal: var(--status-error); } .ds-pending { --signal: var(--status-pending); } .ds-stopped .ds-dot { background: transparent; border: 1.5px solid var(--status-stopped); } @media (prefers-reduced-motion: no-preference) { .ds-pending .ds-dot { animation: ds-pulse 1.4s ease-in-out infinite; } } @keyframes ds-pulse { 50% { opacity: 0.35; } }"
+    },
+    {
+      "name": "Sidebar Navigation",
+      "kind": "nav",
+      "refersTo": "nav-item-active",
+      "description": "Sidebar items; the current page gets the amber rule.",
+      "html": "<nav class=\"ds-nav\"><a class=\"ds-nav-item\" href=\"#\" aria-current=\"page\">Catalog</a><a class=\"ds-nav-item\" href=\"#\">Instances</a></nav>",
+      "css": ".ds-nav { display: flex; flex-direction: column; gap: var(--space-1); width: 232px; padding: var(--space-2); background: var(--bg-surface); border-right: 1px solid var(--border); font: 400 14px / 1.5 var(--font-body); } .ds-nav-item { padding: var(--space-1); border-left: 2px solid transparent; color: var(--text-primary); text-decoration: none; } .ds-nav-item:hover { background: var(--bg-raised); } .ds-nav-item:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; } .ds-nav-item[aria-current=page] { border-left-color: var(--accent-text); background: var(--bg-raised); color: var(--accent-text); }"
+    },
+    {
+      "name": "Tabs",
+      "kind": "nav",
+      "refersTo": "tab-active",
+      "description": "Instance detail tabs over a 1px baseline.",
+      "html": "<nav class=\"ds-tabs\"><a href=\"#\" aria-current=\"page\">Overview</a><a href=\"#\">Tree</a><a href=\"#\">Logs</a><a href=\"#\">Events</a></nav>",
+      "css": ".ds-tabs { display: flex; gap: var(--space-3); border-bottom: 1px solid var(--border); font: 400 14px / 1.5 var(--font-body); } .ds-tabs a { padding: var(--space-1) 0; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--text-secondary); text-decoration: none; } .ds-tabs a:hover { color: var(--text-primary); } .ds-tabs a:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; } .ds-tabs a[aria-current=page] { border-bottom-color: var(--accent-text); color: var(--text-primary); font-weight: 500; }"
+    },
+    {
+      "name": "Command Palette",
+      "kind": "custom",
+      "refersTo": "command-palette",
+      "description": "The signature switchboard: search resources and run actions.",
+      "html": "<div class=\"ds-palette\"><div class=\"ds-palette-field\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/></svg><input placeholder=\"Search resources and actions\"></div><div class=\"ds-palette-option\" aria-selected=\"true\">orders-db <span>postgres · shop-prod</span></div><div class=\"ds-palette-option\">Create instance</div><div class=\"ds-palette-keys\"><kbd>↑</kbd><kbd>↓</kbd> move <kbd>↵</kbd> open <kbd>esc</kbd> close</div></div>",
+      "css": ".ds-palette { width: 640px; max-width: 100%; border: 1px solid var(--border-strong); border-radius: var(--radius-card); background: var(--bg-overlay); color: var(--text-primary); box-shadow: var(--shadow-float); overflow: hidden; font: 400 14px / 1.5 var(--font-body); } .ds-palette-field { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--border); color: var(--text-secondary); } .ds-palette-field:focus-within { border-bottom-color: var(--accent-text); box-shadow: inset 0 -1px 0 var(--accent-text); } .ds-palette-field input { flex: 1; padding: var(--space-1) 0; border: none; background: transparent; color: var(--text-primary); font: 16px / 1.4 var(--font-body); } .ds-palette-field input:focus-visible { outline: none; } .ds-palette-option { padding: var(--space-1) var(--space-2); border-left: 2px solid transparent; cursor: pointer; } .ds-palette-option span { font-size: 13px; font-weight: 300; color: var(--text-secondary); } .ds-palette-option:hover, .ds-palette-option[aria-selected=true] { border-left-color: var(--accent-text); background: var(--bg-raised); } .ds-palette-keys { padding: var(--space-1) var(--space-2); border-top: 1px solid var(--border); font-size: 13px; color: var(--text-secondary); } .ds-palette-keys kbd { padding: 0 4px; border: 1px solid var(--border-control); border-radius: var(--radius-input); font: 12px var(--font-mono); }"
+    },
+    {
+      "name": "Empty State",
+      "kind": "card",
+      "refersTo": "empty-state",
+      "description": "Nothing here yet, said plainly.",
+      "html": "<section class=\"ds-empty\"><h5>No instances yet</h5><p>Instances you create from the catalog appear here.</p></section>",
+      "css": ".ds-empty { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); padding: var(--space-6) var(--space-3); border: 1px dashed var(--border-strong); border-radius: var(--radius-card); background: var(--bg-surface); text-align: center; font: 400 14px / 1.5 var(--font-body); } .ds-empty h5 { margin: 0; font: 600 16px / 1.2 var(--font-heading); color: var(--text-primary); } .ds-empty p { margin: 0; font-weight: 300; color: var(--text-secondary); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Signal Box",
+    "overview": "A railway signal box runs a whole line from one quiet room. The panel is dark and plain; the layout of the track is drawn in thin lines; one amber lamp marks the lever to pull, and coloured lamps light up only to say what state a section is in. Nothing is lit for decoration, because a lit lamp means something. The AppBahn UI works the same way: a calm dark surface, structure drawn with 1px rules instead of boxes and shadows, one amber accent for the action that matters, and colour otherwise reserved for status.\n\nThe panel is read under pressure, so hierarchy comes from weight and position, not from colour or size jumps. Labels are small, uppercase and tracked like engraved plates; values that a person copies (ids, hostnames, connection strings) are set in mono. Lists and the catalog breathe on the 8px grid; the places where a developer reads detail (logs, the resource tree, YAML) are dense and ordered like an instrument.\n\nThis is not a generic SaaS dashboard (no gradients, pill buttons, KPI tiles, rounded cards with drop shadows), not a Kubernetes console (no grey walls of every field, no health shown by colour alone), not a neon dev tool (no purple glow, glassmorphism or glowing borders), and not terminal cosplay (mono is for data, not for the whole interface).",
+    "keyCharacteristics": [
+      "Dark by default, with a warm off-white light theme of equal standing.",
+      "One accent, signal amber; every other colour is a status.",
+      "Flat: four tonal background layers and 1px borders; one shadow, for floating surfaces only.",
+      "Corners of 4px at most; nothing pill-shaped.",
+      "Hierarchy through weight: secondary text is weight 300, not a paler colour alone.",
+      "Status is always a dot and an uppercase word."
+    ],
+    "rules": [
+      {
+        "name": "The One Lamp Rule",
+        "body": "Signal Amber marks the one action that matters on a screen, and Amber Ink marks where you are. If two things on a screen are amber fills, one of them is wrong; repeated row actions are secondary buttons or quiet links, never amber.",
+        "section": "colors"
+      },
+      {
+        "name": "The Lamps Mean State Rule",
+        "body": "Green, red, blue and caution amber appear only as status. They are never decoration, never a category colour, and never the only carrier of meaning: every status dot sits beside its uppercase word.",
+        "section": "colors"
+      },
+      {
+        "name": "The No Literal Rule",
+        "body": "Styles use `var(--token)` for every colour. A colour literal outside `packages/design/` fails the lint.",
+        "section": "colors"
+      },
+      {
+        "name": "The Weight Not Colour Rule",
+        "body": "A secondary line is weight 300 in `text-secondary`; a name is weight 500. Do not make hierarchy out of extra sizes or extra colours.",
+        "section": "typography"
+      },
+      {
+        "name": "The Casing Rule",
+        "body": "Title Case for navigation and page titles, sentence case for buttons, UPPERCASE for status words and labels, lowercase for ids and hostnames.",
+        "section": "typography"
+      },
+      {
+        "name": "The One Shadow Rule",
+        "body": "Only a surface that floats above the page casts a shadow. If it sits in the page flow, it gets a border instead.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** take every colour from a token (`var(--bg-surface)`, never `#1b1c20` or an `oklch()` literal in a component).",
+      "**Do** keep Signal Amber for one primary action per screen, and Amber Ink for the \"you are here\" markers.",
+      "**Do** show every status as a dot plus its uppercase word (`READY`, `DEGRADED`, `ERROR`, `PENDING`, `STOPPED`, `BUILDING`), with the reason beside it when it is not ready.",
+      "**Do** set ids, hostnames, instance names and values in JetBrains Mono at 13px.",
+      "**Do** make secondary text weight 300 in `text-secondary`.",
+      "**Do** separate with 1px borders and tonal layers; use `shadow-float` only on surfaces that float.",
+      "**Do** keep gaps on the 8px grid (8, 16, 24, 32, 48, 64).",
+      "**Do** write state, not narration (\"3 pods ready\"), and specific errors (\"readiness probe failed: timeout 5s\").",
+      "**Do** show an action the person may not take as disabled, with the missing permission named in visible text.",
+      "**Do** reuse the global `.button`, input, `.error`, `.code-block`, `.page-head` and `.visually-hidden` styles of `base.css` instead of restyling them in a screen.",
+      "**Do** use Lucide icons, line only, 1.5px stroke."
+    ],
+    "donts": [
+      "**Don't** use gradients, pill shapes, glows, glass blur or radii above 4px.",
+      "**Don't** put a shadow on a card or panel that sits in the page.",
+      "**Don't** use green, red or blue for anything but status, or show status by colour alone.",
+      "**Don't** use a second accent colour, or amber for a destructive action.",
+      "**Don't** run a bar down one side of a rounded box.",
+      "**Don't** fade disabled controls with opacity.",
+      "**Don't** set whole screens, buttons or navigation in mono.",
+      "**Don't** go below 12px for any text.",
+      "**Don't** use 12px or 20px gaps.",
+      "**Don't** use exclamation marks, emoji or illustrations.",
+      "**Don't** recolour the mark.",
+      "**Don't** load fonts, icons or images from another host."
+    ]
+  }
+}

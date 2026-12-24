@@ -21,7 +21,7 @@ use serde_json::{Map, Value};
 
 use crate::check::{Rejection, reason};
 use crate::path::{FieldPath, Step};
-use crate::secrets::reads_past_keys;
+use appbahn_cel::reads_past_keys;
 
 /// The schema keyword that marks a parameter secret.
 pub const SECRET_KEYWORD: &str = "x-appbahn-secret";

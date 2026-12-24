@@ -187,7 +187,7 @@ fn conforms(doc: &Value, method: &Method, path: &str, reply: &Reply) {
 fn the_check_refuses_a_body_the_document_does_not_describe() {
     let doc = document();
     let me = json!({"$ref": "#/components/schemas/Me"});
-    let good = json!({"name": "Alice", "username": "alice", "groups": []});
+    let good = json!({"name": "Alice", "username": "alice", "groups": [], "platform": true});
     assert_eq!(errors(&doc, &me, &good), Vec::<String>::new());
     assert!(!errors(&doc, &me, &json!({"name": "Alice", "username": "alice"})).is_empty());
     let mut extra = good.clone();
@@ -212,6 +212,8 @@ struct Cluster {
     url: String,
     /// The answers to GETs, by path: a status and a body.
     objects: BTreeMap<&'static str, (u16, Value)>,
+    /// The access reviews asked: user, verb, resource and namespace.
+    reviews: std::sync::Mutex<Vec<[String; 4]>>,
 }
 
 fn list(items: Vec<Value>) -> (u16, Value) {
@@ -240,7 +242,8 @@ fn condition(type_: &str, status: &str, reason: &str, message: &str) -> Value {
 
 /// A template, which can be shared, whose kind is generated but whose
 /// required CRD is missing; a generated kind whose template is gone;
-/// instances of both in `shop`, one with outputs, a dependency, a grant, a
+/// an instance of the template in `billing`; instances of both in `shop`,
+/// one with outputs, a dependency, a grant, a
 /// claim, and the Deployment, Service and Ingress it rendered with the
 /// Ingress's Certificate, and one the controller has not reported on; and
 /// Secrets.
@@ -255,6 +258,15 @@ fn objects() -> BTreeMap<&'static str, (u16, Value)> {
             "requiredCRDs": [{"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster"}],
             "installHint": "helm install cnpg cnpg/cloudnative-pg",
             "tenancy": {"contract": "store/v1"},
+            "parameters": {"type": "object", "properties": {
+                "storageClass": {"type": "string"}, "secret": {"type": "string"},
+                "next": {"type": "string"},
+            }},
+            "ui": {"widgets": {
+                "storageClass": {"type": "clusterPicker", "kind": "StorageClass"},
+                "secret": {"type": "clusterPicker", "kind": "Secret"},
+                "next": {"type": "clusterPicker", "kind": "Store"},
+            }},
         },
         "status": {"conditions": [
             condition("Accepted", "True", "Accepted", "generated the CRD stores.templates.example.com"),
@@ -345,6 +357,12 @@ fn objects() -> BTreeMap<&'static str, (u16, Value)> {
                      "uid": "i2", "creationTimestamp": "2026-12-06T11:00:00Z"},
         "spec": {},
     });
+    let billing = json!({
+        "apiVersion": "templates.example.com/v1", "kind": "Store",
+        "metadata": {"name": "billing-db", "namespace": "billing", "generation": 1, "resourceVersion": "1",
+                     "uid": "i4", "creationTimestamp": "2026-12-06T08:00:00Z"},
+        "spec": {},
+    });
     let cache = json!({
         "apiVersion": "templates.example.com/v1", "kind": "Cache",
         "metadata": {"name": "shop-cache", "namespace": "shop", "generation": 1, "resourceVersion": "1",
@@ -379,7 +397,7 @@ fn objects() -> BTreeMap<&'static str, (u16, Value)> {
         ),
         (
             "/apis/templates.example.com/v1/stores",
-            list(vec![ready, fresh]),
+            list(vec![ready, fresh, billing]),
         ),
         ("/apis/templates.example.com/v1/caches", list(vec![cache])),
         (
@@ -398,9 +416,34 @@ fn objects() -> BTreeMap<&'static str, (u16, Value)> {
         ("/apis/networking.k8s.io/v1/ingresses", list(vec![ingress])),
         ("/api/v1/services", list(vec![service])),
         ("/api/v1/persistentvolumeclaims", list(vec![])),
+        ("/api/v1/pods", list(vec![])),
+        ("/apis/apps/v1/replicasets", list(vec![])),
+        (
+            "/api/v1/events",
+            list(vec![json!({
+                "apiVersion": "v1", "kind": "Event",
+                "metadata": {"name": "shop-db.1", "namespace": "shop", "resourceVersion": "1", "uid": "e1"},
+                "involvedObject": {"apiVersion": "apps/v1", "kind": "Deployment", "name": "shop-db", "uid": "d1"},
+                "type": "Normal", "reason": "ScalingReplicaSet", "message": "Scaled up replica set shop-db-1 to 2",
+                "count": 1, "lastTimestamp": "2026-12-06T10:00:00Z",
+            })]),
+        ),
         (
             "/apis/cert-manager.io/v1/certificates",
             list(vec![certificate]),
+        ),
+        (
+            "/apis/storage.k8s.io/v1/storageclasses",
+            list(vec![
+                json!({"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": {"name": "standard"}, "provisioner": "x"}),
+                json!({"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": {"name": "fast"}, "provisioner": "x"}),
+            ]),
+        ),
+        (
+            "/api/v1/namespaces/shop/secrets",
+            list(vec![
+                json!({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "shop-db-binding"}}),
+            ]),
         ),
         (
             "/api/v1/namespaces/shop/secrets/shop-db-binding",
@@ -414,15 +457,28 @@ fn objects() -> BTreeMap<&'static str, (u16, Value)> {
             ),
         ),
         (
+            "/api/v1/namespaces/shop/pods/shop-db-1/log",
+            (200, json!("starting\nready\n")),
+        ),
+        (
+            "/api/v1/namespaces/shop/pods/hidden/log",
+            failure(403, "Forbidden", "pods \"hidden\" is forbidden"),
+        ),
+        (
             "/api/v1/namespaces/shop/secrets/hidden",
             failure(403, "Forbidden", "secrets \"hidden\" is forbidden"),
         ),
     ])
 }
 
+/// The panel of the instance `shop-db`.
+const PANEL: &str = "/api/panel?namespace=shop&kind=stores.templates.example.com&name=shop-db";
+
 /// The stand-in: lists and gets from `objects`, holds every watch open,
-/// allows alice everything, carol all but listing claims and Deployments
-/// and bob nothing, and serves the identity provider's discovery document.
+/// allows alice everything, carol all but listing claims and Deployments,
+/// dave only listing stores in `shop`, erin listing templates and stores in
+/// `shop` only, and bob nothing, records the
+/// reviews, and serves the identity provider's discovery document.
 async fn cluster(
     State(cluster): State<Arc<Cluster>>,
     method: Method,
@@ -460,12 +516,86 @@ async fn cluster(
         (Method::POST, "/apis/authorization.k8s.io/v1/subjectaccessreviews") => {
             let mut review: Value = serde_json::from_slice(&body).unwrap_or_default();
             // Carol may do all alice may but list claims and Deployments.
-            let resource = &review["spec"]["resourceAttributes"]["resource"];
+            let attributes = &review["spec"]["resourceAttributes"];
+            let resource = &attributes["resource"];
             let withheld = resource == "resourceclaims" || resource == "deployments";
-            let allowed = review["spec"]["user"] == "alice"
-                || (review["spec"]["user"] == "carol" && !withheld);
+            let user = &review["spec"]["user"];
+            // Dave may list stores in shop, and nothing else.
+            let dave = user == "dave"
+                && attributes["verb"] == "list"
+                && resource == "stores"
+                && attributes["namespace"] == "shop";
+            // Erin may list templates, and stores in shop.
+            let erin = user == "erin"
+                && attributes["verb"] == "list"
+                && ((resource == "resourcetemplates"
+                    && attributes["namespace"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .is_empty())
+                    || (resource == "stores" && attributes["namespace"] == "shop"));
+            let allowed = user == "alice" || (user == "carol" && !withheld) || dave || erin;
+            let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+            cluster.reviews.lock().expect("the reviews").push([
+                text(user),
+                text(&attributes["verb"]),
+                text(resource),
+                text(&attributes["namespace"]),
+            ]);
             review["status"] = json!({"allowed": allowed});
             json(201, review)
+        }
+        (Method::POST, "/apis/templates.example.com/v1/namespaces/shop/stores") => {
+            let object: Value = serde_json::from_slice(&body).unwrap_or_default();
+            if object["metadata"]["name"] == "shop-db" {
+                let (code, body) = failure(
+                    409,
+                    "AlreadyExists",
+                    "stores.templates.example.com \"shop-db\" already exists",
+                );
+                return json(code, body);
+            }
+            if object["spec"]["size"] == "huge" {
+                let (code, mut body) = failure(
+                    422,
+                    "Invalid",
+                    "Store.templates.example.com \"big\" is invalid: spec.size: Unsupported value: \"huge\"",
+                );
+                body["details"] = json!({"name": "big", "kind": "Store", "causes": [
+                    {"reason": "FieldValueNotSupported", "message": "Unsupported value: \"huge\"", "field": "spec.size"},
+                ]});
+                return json(code, body);
+            }
+            json(201, object)
+        }
+        (Method::GET, "/apis/templates.example.com/v1/namespaces/shop/stores/shop-db") => json(
+            200,
+            cluster.objects["/apis/templates.example.com/v1/stores"].1["items"][0].clone(),
+        ),
+        (Method::PATCH, "/apis/templates.example.com/v1/namespaces/shop/stores/shop-db") => {
+            let patch: Value = serde_json::from_slice(&body).unwrap_or_default();
+            if patch["metadata"]["resourceVersion"] != "1" {
+                let (code, body) = failure(
+                    409,
+                    "Conflict",
+                    "Operation cannot be fulfilled on stores.templates.example.com \"shop-db\": the object has been modified",
+                );
+                return json(code, body);
+            }
+            let mut object =
+                cluster.objects["/apis/templates.example.com/v1/stores"].1["items"][0].clone();
+            object["spec"] = patch["spec"].clone();
+            json(200, object)
+        }
+        (Method::DELETE, "/apis/templates.example.com/v1/namespaces/shop/stores/shop-db") => json(
+            200,
+            json!({"apiVersion": "v1", "kind": "Status", "status": "Success", "metadata": {}}),
+        ),
+        (Method::PATCH | Method::DELETE, path)
+            if path.starts_with("/apis/templates.example.com/") =>
+        {
+            let (code, body) = failure(404, "NotFound", &format!("{path} not found"));
+            json(code, body)
         }
         (Method::GET, path) => match cluster.objects.get(path) {
             Some((code, body)) => json(*code, body.clone()),
@@ -493,6 +623,8 @@ const UI_URL: &str = "http://ui.test";
 struct Ui {
     addr: SocketAddr,
     app: Arc<App>,
+    /// The stand-in cluster.
+    cluster: Arc<Cluster>,
     http: HttpClient<HttpConnector, Full<Bytes>>,
 }
 
@@ -503,8 +635,11 @@ impl Ui {
         let stand_in = Arc::new(Cluster {
             url: url.clone(),
             objects: objects(),
+            reviews: std::sync::Mutex::default(),
         });
-        let routes = axum::Router::new().fallback(cluster).with_state(stand_in);
+        let routes = axum::Router::new()
+            .fallback(cluster)
+            .with_state(stand_in.clone());
         tokio::spawn(async move { axum::serve(listener, routes).await });
 
         let mut kube = kube::Config::new(url.parse().expect("a URL"));
@@ -539,6 +674,7 @@ impl Ui {
         Ui {
             addr,
             app,
+            cluster: stand_in,
             http: HttpClient::builder(TokioExecutor::new()).build_http(),
         }
     }
@@ -570,6 +706,23 @@ impl Ui {
         user: Option<&str>,
         origin: Option<&str>,
     ) -> Reply {
+        self.send_body(method, path, user, origin, None).await
+    }
+
+    /// `method path` with a JSON body, as `user`.
+    async fn send_json(&self, method: &Method, path: &str, user: &str, body: &Value) -> Reply {
+        self.send_body(method, path, Some(user), None, Some(body))
+            .await
+    }
+
+    async fn send_body(
+        &self,
+        method: &Method,
+        path: &str,
+        user: Option<&str>,
+        origin: Option<&str>,
+        body: Option<&Value>,
+    ) -> Reply {
         let mut request = Request::builder()
             .method(method)
             .uri(format!("http://{}{path}", self.addr));
@@ -579,7 +732,14 @@ impl Ui {
         if let Some(origin) = origin {
             request = request.header(ORIGIN, origin);
         }
-        let request = request.body(Full::new(Bytes::new())).expect("a request");
+        let bytes = match body {
+            Some(body) => {
+                request = request.header(CONTENT_TYPE, "application/json");
+                Bytes::from(body.to_string())
+            }
+            None => Bytes::new(),
+        };
+        let request = request.body(Full::new(bytes)).expect("a request");
         let response = self.http.request(request).await.expect("an answer");
         let status = response.status();
         let media_type = response
@@ -678,6 +838,29 @@ async fn the_document_describes_every_route_under_api_and_auth() {
 }
 
 #[tokio::test]
+async fn me_says_whether_the_person_may_create_templates() {
+    let ui = Ui::start().await;
+    let get = Method::GET;
+    for (user, platform) in [("alice", true), ("bob", false)] {
+        let reply = ui.send(&get, "/api/me", Some(user), None).await;
+        assert_eq!(reply.status, StatusCode::OK, "{user}");
+        assert_eq!(reply.json()["platform"], platform, "{user}");
+    }
+    let asked: Vec<String> = ui
+        .cluster
+        .reviews
+        .lock()
+        .expect("the reviews")
+        .iter()
+        .map(|[user, verb, resource, _]| format!("{user} {verb} {resource}"))
+        .collect();
+    assert!(
+        asked.contains(&"alice create resourcetemplates".to_owned()),
+        "a review of creating templates: {asked:?}"
+    );
+}
+
+#[tokio::test]
 async fn every_answer_of_the_api_matches_the_document() {
     let doc = document();
     let ui = Ui::start().await;
@@ -720,11 +903,16 @@ async fn every_answer_of_the_api_matches_the_document() {
     let reply = ui.send(&get, "/api/me", Some("alice"), None).await;
     let me = check(&get, "/api/me", reply, StatusCode::OK).json();
     assert_eq!(me["username"], "alice");
+    assert_eq!(me["platform"], true);
     let reply = ui
         .get_until("/api/catalog", "alice", |c| c["orphans"][0].is_object())
         .await;
     let catalog = check(&get, "/api/catalog", reply, StatusCode::OK).json();
     assert_eq!(catalog["templates"][0]["requirements"], "missing");
+    assert!(
+        catalog["templates"][0]["instances"].is_u64(),
+        "each template says how many instances it has"
+    );
     let reply = ui
         .get_until("/api/instances?namespace=shop", "alice", |i| {
             i["instances"].as_array().is_some_and(|i| i.len() == 3)
@@ -738,6 +926,11 @@ async fn every_answer_of_the_api_matches_the_document() {
     let instances = check(&get, "/api/instances", reply, StatusCode::OK).json();
     let db = &instances["instances"][1];
     assert_eq!(db["reveal"]["allowed"], true);
+    assert_eq!(db["edit"]["allowed"], true);
+    assert_eq!(
+        db["delete"]["permission"],
+        "delete stores.templates.example.com in shop"
+    );
     assert_eq!(db["dependencies"][0]["crd"], "stores.templates.example.com");
     assert_eq!(db["dependencies"][0]["readable"], true);
     assert_eq!(db["grants"][0]["namespaces"], json!(["billing"]));
@@ -755,6 +948,57 @@ async fn every_answer_of_the_api_matches_the_document() {
             .await;
         check(&get, "/api/instances", reply, StatusCode::BAD_REQUEST);
     }
+
+    // Alice sees the instance's tree and events.
+    let reply = ui
+        .get_until(PANEL, "alice", |p| {
+            p["objects"][2]["health"] == "progressing" && p["events"][0].is_object()
+        })
+        .await;
+    let panel = check(&get, "/api/panel", reply, StatusCode::OK).json();
+    let rows: Vec<(&Value, &Value, &Value)> = panel["objects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|o| (&o["kind"], &o["name"], &o["health"]))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (&json!("ConfigMap"), &json!("shop-db-a"), &Value::Null),
+            (&json!("Service"), &json!("shop-db"), &json!("healthy")),
+            (
+                &json!("Deployment"),
+                &json!("shop-db"),
+                &json!("progressing")
+            ),
+            (
+                &json!("Ingress"),
+                &json!("shop-db-shop.example.com"),
+                &Value::Null
+            ),
+        ]
+    );
+    assert_eq!(panel["objects"][0]["key"], "a");
+    assert_eq!(panel["events"][0]["reason"], "ScalingReplicaSet");
+    for query in [
+        "?namespace=shop&kind=stores.templates.example.com",
+        "?namespace=Shop&kind=k&name=n",
+    ] {
+        let reply = ui
+            .send(&get, &format!("/api/panel{query}"), Some("alice"), None)
+            .await;
+        check(&get, "/api/panel", reply, StatusCode::BAD_REQUEST);
+    }
+
+    // Carol sees the Deployment without its health, and the permission she
+    // lacks,
+    let reply = ui
+        .get_until(PANEL, "carol", |p| p["denied"][0].is_string())
+        .await;
+    let panel = check(&get, "/api/panel", reply, StatusCode::OK).json();
+    assert_eq!(panel["objects"][2]["health"], Value::Null);
+    assert_eq!(panel["denied"], json!(["list deployments.apps in shop"]));
 
     // Carol sees the grants, and the permission she lacks for the claims,
     let reply = ui
@@ -784,9 +1028,14 @@ async fn every_answer_of_the_api_matches_the_document() {
     );
 
     // Bob may see nothing.
+    let reply = ui.send(&get, "/api/me", Some("bob"), None).await;
+    let me = check(&get, "/api/me", reply, StatusCode::OK).json();
+    assert_eq!(me["platform"], false);
     let reply = ui.send(&get, "/api/catalog", Some("bob"), None).await;
     let catalog = check(&get, "/api/catalog", reply, StatusCode::OK).json();
     assert!(catalog["denied"].is_object());
+    let reply = ui.send(&get, PANEL, Some("bob"), None).await;
+    check(&get, "/api/panel", reply, StatusCode::NOT_FOUND);
     let reply = ui
         .send(&get, "/api/instances?namespace=shop", Some("bob"), None)
         .await;
@@ -818,6 +1067,36 @@ async fn every_answer_of_the_api_matches_the_document() {
             .await;
         check(&get, "/api/secret", reply, status);
     }
+    for (query, status) in [
+        (
+            "namespace=shop&pod=shop-db-1&container=store",
+            StatusCode::OK,
+        ),
+        (
+            "namespace=shop&pod=hidden&follow=true",
+            StatusCode::FORBIDDEN,
+        ),
+        ("namespace=shop&pod=missing", StatusCode::NOT_FOUND),
+        ("namespace=shop", StatusCode::BAD_REQUEST),
+    ] {
+        let reply = ui
+            .send(&get, &format!("/api/logs?{query}"), Some("alice"), None)
+            .await;
+        let reply = check(&get, "/api/logs", reply, status);
+        if status == StatusCode::OK {
+            assert!(
+                String::from_utf8_lossy(&reply.body).contains("ready"),
+                "the logs as the API server sent them"
+            );
+        }
+    }
+    let reply = ui
+        .get_until("/api/search", "alice", |s| {
+            s["instances"].as_array().is_some_and(|i| i.len() == 4)
+        })
+        .await;
+    let search = check(&get, "/api/search", reply, StatusCode::OK).json();
+    assert_eq!(search["templates"][0]["name"], "store");
     for (name, status) in [
         ("store", StatusCode::OK),
         ("hidden", StatusCode::FORBIDDEN),
@@ -827,7 +1106,168 @@ async fn every_answer_of_the_api_matches_the_document() {
         let reply = ui.send(&get, &path, Some("alice"), None).await;
         check(&get, "/api/templates/{name}/manifest", reply, status);
     }
-    assert_eq!(checked, 22);
+
+    // The form of a template, and creating an instance as the person.
+    for (path, user, status) in [
+        (
+            "/api/templates/store/form?namespace=shop",
+            "alice",
+            StatusCode::OK,
+        ),
+        (
+            "/api/templates/store/form?namespace=Shop",
+            "alice",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/api/templates/missing/form?namespace=shop",
+            "alice",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/templates/store/form?namespace=shop",
+            "bob",
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let reply = ui.send(&get, path, Some(user), None).await;
+        let reply = check(&get, "/api/templates/{name}/form", reply, status);
+        if status == StatusCode::OK {
+            let form = reply.json();
+            assert_eq!(form["apiVersion"], "templates.example.com/v1");
+            assert_eq!(form["create"]["allowed"], true);
+            assert_eq!(
+                form["choices"],
+                json!({
+                    "storageClass": {"names": ["fast", "standard"]},
+                    "secret": {"names": ["shop-db-binding"]},
+                    "next": {"names": ["shop-db", "shop-new"]},
+                })
+            );
+        }
+    }
+    let store = |name: &str, spec: Value| {
+        json!({
+            "apiVersion": "templates.example.com/v1", "kind": "Store",
+            "metadata": {"name": name, "namespace": "shop"}, "spec": spec,
+        })
+    };
+    let path = "/api/instances";
+    for (object, status) in [
+        (store("big", json!({"size": "small"})), StatusCode::CREATED),
+        (
+            store("big", json!({"size": "huge"})),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (store("shop-db", json!({})), StatusCode::CONFLICT),
+        (
+            json!({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "s", "namespace": "shop"}}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"apiVersion": "templates.example.com/v1", "kind": "Store", "metadata": {"name": "s"}}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"apiVersion": "templates.example.com/v1", "kind": "Store", "metadata": {"name": "s", "namespace": "Shop"}}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let reply = ui.send_json(&post, path, "alice", &object).await;
+        let reply = check(&post, path, reply, status);
+        match status {
+            StatusCode::CREATED => assert_eq!(
+                reply.json(),
+                json!({"namespace": "shop", "crd": "stores.templates.example.com", "name": "big"})
+            ),
+            StatusCode::UNPROCESSABLE_ENTITY => {
+                assert_eq!(reply.json()["causes"][0]["field"], "spec.size");
+            }
+            StatusCode::CONFLICT => {
+                assert_eq!(reply.json()["causes"][0]["field"], "metadata.name");
+            }
+            _ => {}
+        }
+    }
+    let reply = ui.send(&post, path, Some("alice"), None).await;
+    check(&post, path, reply, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let reply = ui
+        .send(&post, path, Some("alice"), Some("http://evil.test"))
+        .await;
+    check(&post, path, reply, StatusCode::FORBIDDEN);
+
+    // Changing and deleting an instance as the person.
+    let change = |generation: i64, spec: Value| {
+        json!({
+            "apiVersion": "templates.example.com/v1", "kind": "Store",
+            "metadata": {"name": "shop-db", "namespace": "shop", "generation": generation},
+            "spec": spec,
+        })
+    };
+    let patch = Method::PATCH;
+    for (body, status) in [
+        (change(1, json!({"size": "large"})), StatusCode::OK),
+        (change(0, json!({"size": "large"})), StatusCode::CONFLICT),
+    ] {
+        let reply = ui.send_json(&patch, path, "alice", &body).await;
+        let reply = check(&patch, path, reply, status);
+        if status == StatusCode::CONFLICT {
+            assert!(
+                reply.json()["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("changed since you opened it")),
+                "{}",
+                reply.json()
+            );
+        }
+    }
+    let delete = Method::DELETE;
+    for (query, status) in [
+        (
+            "namespace=shop&crd=stores.templates.example.com&name=shop-db",
+            StatusCode::OK,
+        ),
+        (
+            "namespace=shop&crd=stores.templates.example.com&name=gone",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "namespace=shop&crd=secrets&name=shop-db",
+            StatusCode::BAD_REQUEST,
+        ),
+        ("namespace=shop", StatusCode::BAD_REQUEST),
+    ] {
+        let reply = ui
+            .send(&delete, &format!("{path}?{query}"), Some("alice"), None)
+            .await;
+        check(&delete, path, reply, status);
+    }
+    let reply = ui
+        .get_until(
+            "/api/templates/store/form?namespace=shop&instance=shop-db",
+            "alice",
+            |f| f["instance"].is_object(),
+        )
+        .await;
+    let form = check(&get, "/api/templates/{name}/form", reply, StatusCode::OK).json();
+    assert_eq!(form["instance"]["resourceVersion"], "1");
+    assert_eq!(form["instance"]["generation"], 1);
+    assert_eq!(form["instance"]["update"]["allowed"], true);
+    let reply = ui
+        .send(
+            &get,
+            "/api/templates/store/form?namespace=shop&instance=gone",
+            Some("alice"),
+            None,
+        )
+        .await;
+    check(
+        &get,
+        "/api/templates/{name}/form",
+        reply,
+        StatusCode::NOT_FOUND,
+    );
+    assert_eq!(checked, 53);
 }
 
 #[tokio::test]
@@ -889,12 +1329,27 @@ async fn every_message_of_the_websocket_matches_the_document() {
         assert!(socket.is_none());
     }
 
-    let (status, socket) = handshake("?namespace=shop", true, None).await;
+    // A kind and a name need a namespace, and each other.
+    for query in [
+        "?kind=stores.templates.example.com&name=shop-db",
+        "?namespace=shop&name=shop-db",
+    ] {
+        let (status, socket) = handshake(query, true, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+        assert!(socket.is_none());
+    }
+
+    let (status, socket) = handshake(
+        "?namespace=shop&kind=stores.templates.example.com&name=shop-db",
+        true,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::SWITCHING_PROTOCOLS);
     let mut socket = socket.expect("the websocket opens");
     let update = json!({"$ref": "#/components/schemas/Update"});
     let mut kinds = Vec::new();
-    while kinds.len() < 2 {
+    while kinds.len() < 3 {
         let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
             .await
             .expect("a message in time")
@@ -911,5 +1366,138 @@ async fn every_message_of_the_websocket_matches_the_document() {
         );
         kinds.push(message["type"].as_str().unwrap_or_default().to_owned());
     }
-    assert_eq!(kinds, ["catalog", "instances"]);
+    assert_eq!(kinds, ["catalog", "instances", "panel"]);
+}
+
+#[tokio::test]
+async fn the_catalog_counts_only_the_instances_the_person_may_list() {
+    let ui = Ui::start().await;
+    let counts = |catalog: &Value| {
+        (
+            catalog["templates"][0]["instances"].as_u64(),
+            catalog["orphans"][0]["instances"].as_u64(),
+        )
+    };
+    // Alice may list everything: the three stores, in billing and shop, and
+    // the cache of the orphaned kind.
+    let alice = ui
+        .get_until("/api/catalog", "alice", |c| {
+            c["templates"][0]["instances"] == 3 && c["orphans"][0].is_object()
+        })
+        .await
+        .json();
+    assert_eq!(counts(&alice), (Some(3), Some(1)));
+    // Erin may list the templates but only the stores of shop: billing's
+    // store stays uncounted. The orphaned kind still counts its cache, which
+    // no one may list once its template is gone.
+    let reply = ui
+        .send(&Method::GET, "/api/catalog", Some("erin"), None)
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(counts(&reply.json()), (Some(2), Some(1)));
+}
+
+#[tokio::test]
+async fn the_search_offers_the_templates_and_instances_the_person_may_list() {
+    let ui = Ui::start().await;
+    let found = |search: &Value| -> Vec<String> {
+        search["instances"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|i| {
+                format!(
+                    "{}/{}/{} {}",
+                    i["namespace"].as_str().unwrap_or_default(),
+                    i["kind"].as_str().unwrap_or_default(),
+                    i["name"].as_str().unwrap_or_default(),
+                    i["state"].as_str().unwrap_or_default()
+                )
+            })
+            .collect()
+    };
+    // Alice may list everything: every template and every instance, of
+    // both kinds, in both namespaces, from one cluster-wide review per kind.
+    let alice = ui
+        .get_until("/api/search", "alice", |s| {
+            s["instances"].as_array().is_some_and(|i| i.len() == 4)
+        })
+        .await
+        .json();
+    assert_eq!(
+        alice["templates"],
+        json!([{"name": "store", "kind": "Store", "group": "templates.example.com"}])
+    );
+    assert!(alice.get("templatesDenied").is_none(), "{alice}");
+    assert_eq!(
+        found(&alice),
+        [
+            "billing/Store/billing-db pending",
+            "shop/Cache/shop-cache pending",
+            "shop/Store/shop-db ready",
+            "shop/Store/shop-new pending",
+        ]
+    );
+    let asked = |user: &str| -> Vec<String> {
+        ui.cluster
+            .reviews
+            .lock()
+            .expect("the reviews")
+            .iter()
+            .filter(|[u, verb, resource, _]| {
+                u == user && verb == "list" && (resource == "stores" || resource == "caches")
+            })
+            .map(|[_, _, resource, namespace]| format!("{resource} in {namespace}"))
+            .collect()
+    };
+    let mut alice_asked = asked("alice");
+    alice_asked.sort();
+    alice_asked.dedup();
+    assert_eq!(alice_asked, ["caches in ", "stores in "]);
+
+    // Dave may list stores in shop only: no templates, with the permission
+    // named, and the stores of shop, after asking per namespace.
+    let reply = ui
+        .send(&Method::GET, "/api/search", Some("dave"), None)
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let dave = reply.json();
+    assert_eq!(dave["templates"], json!([]));
+    assert_eq!(
+        dave["templatesDenied"],
+        "list resourcetemplates.appbahn.cloud"
+    );
+    assert_eq!(
+        found(&dave),
+        ["shop/Store/shop-db ready", "shop/Store/shop-new pending"]
+    );
+    let mut dave_asked = asked("dave");
+    dave_asked.sort();
+    assert_eq!(
+        dave_asked,
+        [
+            "caches in ",
+            "caches in shop",
+            "stores in ",
+            "stores in billing",
+            "stores in shop",
+        ]
+    );
+    // A second search reuses every answer.
+    let before = ui.cluster.reviews.lock().expect("the reviews").len();
+    ui.send(&Method::GET, "/api/search", Some("dave"), None)
+        .await;
+    assert_eq!(
+        ui.cluster.reviews.lock().expect("the reviews").len(),
+        before
+    );
+
+    // Bob may list nothing.
+    let bob = ui
+        .send(&Method::GET, "/api/search", Some("bob"), None)
+        .await
+        .json();
+    assert_eq!(bob["templates"], json!([]));
+    assert!(bob["templatesDenied"].is_string());
+    assert_eq!(bob["instances"], json!([]));
 }

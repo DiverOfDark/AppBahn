@@ -165,7 +165,6 @@ kind: Ingress
 metadata:
   annotations:
     appbahn.cloud/manifest: ingress
-    cert-manager.io/cluster-issuer: apps
   labels:
     app.kubernetes.io/managed-by: appbahn
     appbahn.cloud/template: webapp
@@ -192,4 +191,29 @@ spec:
   tls:
   - hosts:
     - shop.webapp-git-ssh.apps.localhost
-    secretName: shop-tls
+    secretName: shop-cert
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  annotations:
+    appbahn.cloud/manifest: certificate
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+    appbahn.cloud/template: webapp
+  name: shop-cert
+  namespace: webapp-git-ssh
+  ownerReferences:
+  - apiVersion: templates.appbahn.cloud/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: WebApp
+    name: shop
+spec:
+  dnsNames:
+  - shop.webapp-git-ssh.apps.localhost
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: apps
+  secretName: shop-cert

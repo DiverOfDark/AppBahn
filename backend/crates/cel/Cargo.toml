@@ -7,14 +7,21 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["tzdb"]
+# The time zone database. Without it, named zones come from the host
+# `set_zone_offsets` names, as in the WebAssembly module.
+tzdb = ["cel-core/tzdb"]
+
 [dependencies]
 # Kept as source in backend/vendor/cel-core, with the changes its PATCHES.md
 # lists; the library keeps its upstream name.
-cel-core = { package = "cel-core-nodeve", path = "../../vendor/cel-core" }
+cel-core = { package = "cel-core-nodeve", path = "../../vendor/cel-core", default-features = false }
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 num-bigint = "0.4.6"
 num-traits = "0.2.19"
-regex = "1.13.2"
+# Without the `perf` feature, as in cel-core.
+regex = { version = "1.13.2", default-features = false, features = ["std", "unicode"] }
 serde_json = "1.0.154"
 
 [dev-dependencies]

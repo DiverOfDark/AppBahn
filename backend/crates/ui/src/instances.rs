@@ -1,14 +1,16 @@
 //! A namespace's instances, of every generated kind, with their state, as
 //! one person may see them: an instance shows when the person may list its
 //! kind in that namespace. Each comes with the resources it uses, the grants
-//! and claims that share it, the workloads it rendered and its volumes.
+//! and claims that share it, the workloads it rendered and its volumes, its
+//! outputs as its template's hints show them, and the values of its
+//! template's list columns.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use appbahn_api::{
-    DependencyStatus, GROUP, OutputStatus, READY, RENDERED, RenderedObject, ResourceClaim,
-    ResourceGrant, ResourceTemplate, VolumeStatus, is_ready,
+    DependencyStatus, GROUP, OutputHint, OutputStatus, READY, RENDERED, RenderedObject,
+    ResourceClaim, ResourceGrant, ResourceTemplate, Ui, VolumeStatus, is_ready,
 };
 use kube::ResourceExt;
 use kube::api::DynamicObject;
@@ -17,6 +19,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::access::Question;
+use crate::changes::Action;
 use crate::volumes::{self, Volume};
 use crate::workloads::{self, Around, Found, Node, Tree, Workload};
 
@@ -60,8 +63,12 @@ pub struct Instance {
     /// The objects it rendered: kind, name, manifest id and, for a manifest
     /// with `forEach`, the key of the item.
     pub objects: Vec<RenderedObject>,
-    /// Its outputs, with the values of those that are not secret.
-    pub outputs: Vec<OutputStatus>,
+    /// Its outputs, with the values of those that are not secret, in the
+    /// order its template's hints give.
+    pub outputs: Vec<Output>,
+    /// The values of its template's list columns, in order, which
+    /// `kubectl get` prints too.
+    pub columns: Vec<Cell>,
     /// Its volumes: each claim it renders, as its status lists them with
     /// their requested and actual capacity, StorageClass and
     /// PersistentVolume, and each claim the objects it rendered own, such
@@ -102,6 +109,115 @@ pub struct Instance {
     /// their certificates, such as `list deployments.apps in shop`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub workloads_denied: Vec<String>,
+    /// Its `deletionPolicy`: `Retain` or `Delete`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deletion_policy: Option<String>,
+    /// The instances that use it, as its status lists them: deleting it
+    /// waits until none does.
+    pub used_by: Vec<Consumer>,
+    /// Whether the person may change its parameters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edit: Option<Action>,
+    /// Whether the person may delete it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delete: Option<Action>,
+}
+
+/// An instance that uses another.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
+pub struct Consumer {
+    pub kind: String,
+    pub name: String,
+    /// Its namespace, when it is another's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+}
+
+/// One output, as the instance's view shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Output {
+    /// The key, such as `host`.
+    pub name: String,
+    /// Its label, from its template's hint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Whether the value is secret: it is only in the binding Secret.
+    pub secret: bool,
+    /// The value, for a key that is not secret.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// Whether it shows masked until a click: a secret one, one without a
+    /// hint, and one its hint masks.
+    pub masked: bool,
+    /// Whether it has a button that copies its value.
+    pub copy: bool,
+    /// Whether a value that is an `http` or `https` URL shows as a link.
+    pub link: bool,
+}
+
+/// One column of the instance list for an instance: its name, and the
+/// value of the parameter it shows, as `kubectl get` prints it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Cell {
+    pub name: String,
+    /// The value; null when the instance's spec has none.
+    #[schema(required)]
+    pub value: Option<String>,
+}
+
+/// The outputs of a status as hints show them: by their `order`, then
+/// those without one, each by key.
+fn outputs(status: &Value, ui: Option<&Ui>) -> Vec<Output> {
+    let hint = |name: &str| ui.and_then(|ui| ui.outputs.get(name));
+    let mut outputs: Vec<(Option<&OutputHint>, OutputStatus)> = OutputStatus::from_status(status)
+        .into_iter()
+        .map(|o| (hint(&o.name), o))
+        .collect();
+    outputs.sort_by(|(a, x), (b, y)| {
+        let order = |h: &Option<&OutputHint>| h.and_then(|h| h.order);
+        match (order(a), order(b)) {
+            (Some(i), Some(j)) => i.cmp(&j),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        }
+        .then_with(|| x.name.cmp(&y.name))
+    });
+    outputs
+        .into_iter()
+        .map(|(hint, o)| Output {
+            label: hint.and_then(|h| h.label.clone()),
+            masked: o.secret || hint.is_none_or(|h| h.masked == Some(true)),
+            copy: hint.is_some_and(|h| h.copy),
+            link: hint.is_some_and(|h| h.link),
+            name: o.name,
+            secret: o.secret,
+            value: o.value,
+        })
+        .collect()
+}
+
+/// The values of the columns `ui` defines for an instance whose spec is
+/// `spec`: a string as it is, any other value as JSON, as `kubectl get`
+/// prints it.
+fn cells(spec: &Value, ui: Option<&Ui>) -> Vec<Cell> {
+    ui.into_iter()
+        .flat_map(|ui| &ui.columns)
+        .map(|column| {
+            let value = column.parameter().and_then(|path| {
+                path.iter()
+                    .try_fold(spec, |node, part| node.get(*part))
+                    .filter(|v| !v.is_null())
+                    .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+            });
+            Cell {
+                name: column.name.trim().to_owned(),
+                value,
+            }
+        })
+        .collect()
 }
 
 /// A resource an instance uses: what fills one of its slots, or one entry
@@ -185,6 +301,15 @@ pub trait Related {
     /// cert-manager's Certificates in `namespace`; none when cert-manager
     /// is not installed.
     fn certificates(&self, namespace: &str) -> Option<Vec<Arc<DynamicObject>>>;
+    /// The plural of a custom kind templates render, once its objects are
+    /// in: an object of it that is not there is missing.
+    fn rendered_plural(&self, _group: &str, _kind: &str) -> Option<String> {
+        None
+    }
+    /// The events in `namespace`.
+    fn events(&self, _namespace: &str) -> Vec<Arc<k8s_openapi::api::core::v1::Event>> {
+        Vec::new()
+    }
 }
 
 /// Whether the person may reveal an instance's secret outputs: read its
@@ -303,8 +428,10 @@ pub fn workload_questions(
     questions
 }
 
-/// The instances of `kinds` in `namespace`, read against `related`; their
-/// workloads leave out what the permissions in `denied` would show.
+/// The instances of `kinds` in `namespace`, read against `related`, sorted
+/// by kind name, then CRD, then name, so each kind's instances are adjacent
+/// even when two groups have a kind of one name; their workloads leave out
+/// what the permissions in `denied` would show.
 pub fn list<'a>(
     namespace: &str,
     kinds: impl IntoIterator<Item = Kind<'a>>,
@@ -322,7 +449,7 @@ pub fn list<'a>(
                 .collect::<Vec<_>>()
         })
         .collect();
-    out.sort_by(|a, b| (&a.kind, &a.name).cmp(&(&b.kind, &b.name)));
+    out.sort_by(|a, b| (&a.kind, &a.crd, &a.name).cmp(&(&b.kind, &b.crd, &b.name)));
     out
 }
 
@@ -474,6 +601,36 @@ fn volumes(
     )
 }
 
+/// Where an instance is, from its conditions and whether the controller
+/// reported on its current generation.
+pub fn state(object: &DynamicObject) -> State {
+    let status = &object.data["status"];
+    let observed = status["observedGeneration"].as_i64();
+    if observed.is_none() || observed < object.metadata.generation {
+        return State::Pending;
+    }
+    let find = |t: &str| {
+        status["conditions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|c| c["type"] == t)
+    };
+    let field = |c: &Value, f: &str| c[f].as_str().unwrap_or_default().to_owned();
+    match (find(RENDERED), find(READY)) {
+        (_, Some(r)) if r["status"] == "True" => State::Ready,
+        (Some(r), _) if r["status"] == "True" => State::Rendered,
+        (Some(r), _)
+            if field(r, "reason") == "WaitingForValue"
+                || field(r, "reason") == "RequirementsNotMet" =>
+        {
+            State::Waiting
+        }
+        (Some(r), _) if r["status"] == "False" => State::Failed,
+        _ => State::Pending,
+    }
+}
+
 fn instance(
     kind: &Kind<'_>,
     object: &DynamicObject,
@@ -497,18 +654,7 @@ fn instance(
         .collect();
     let generation = object.metadata.generation;
     let observed_generation = status["observedGeneration"].as_i64();
-    let current = observed_generation.is_some() && observed_generation >= generation;
-    let find = |t: &str| conditions.iter().find(|c| c.type_ == t);
-    let state = match (current, find(RENDERED), find(READY)) {
-        (false, _, _) => State::Pending,
-        (_, _, Some(r)) if r.status == "True" => State::Ready,
-        (_, Some(r), _) if r.status == "True" => State::Rendered,
-        (_, Some(r), _) if r.reason == "WaitingForValue" || r.reason == "RequirementsNotMet" => {
-            State::Waiting
-        }
-        (_, Some(r), _) if r.status == "False" => State::Failed,
-        _ => State::Pending,
-    };
+    let state = state(object);
     let template = match status["template"].as_str() {
         Some(t) => t.to_owned(),
         None => kind.template.map(|t| t.name_any()).unwrap_or_default(),
@@ -522,7 +668,9 @@ fn instance(
         .or_else(|| kind.template.map(|t| t.spec.crd.kind.clone()))
         .unwrap_or_default();
     let objects = RenderedObject::from_status(&status);
-    let outputs = OutputStatus::from_status(&status);
+    let ui = kind.template.and_then(|t| t.spec.ui.as_ref());
+    let outputs = outputs(&status, ui);
+    let columns = cells(&object.data["spec"], ui);
     let found = workloads::walk(&objects, tree);
     let (workloads, workloads_denied) = workloads(&namespace, &objects, &found, related, denied);
     let (volumes, volumes_denied) = volumes(&namespace, &status, &found, denied);
@@ -551,10 +699,26 @@ fn instance(
         conditions,
         objects,
         outputs,
+        columns,
         volumes,
         volumes_denied,
         binding_secret: status["bindingSecret"].as_str().map(str::to_owned),
         reveal: None,
+        deletion_policy: object.data["spec"]["deletionPolicy"]
+            .as_str()
+            .map(str::to_owned),
+        used_by: status["usedBy"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| Consumer {
+                kind: text(&c["kind"]),
+                name: text(&c["name"]),
+                namespace: c["namespace"].as_str().map(str::to_owned),
+            })
+            .collect(),
+        edit: None,
+        delete: None,
     }
 }
 
@@ -610,11 +774,7 @@ mod tests {
             self.workloads
                 .iter()
                 .filter(|(_, o)| o.namespace().as_deref() == Some(namespace))
-                .map(|(kind, o)| Node {
-                    shape: workloads::KINDS.iter().find(|s| s.kind == *kind),
-                    kind: (*kind).to_owned(),
-                    object: o.clone(),
-                })
+                .map(|(kind, o)| workloads::test_node(kind, o.clone()))
                 .collect()
         }
         fn certificates(&self, namespace: &str) -> Option<Vec<Arc<DynamicObject>>> {
@@ -711,6 +871,37 @@ mod tests {
     }
 
     #[test]
+    fn kinds_of_one_name_in_two_groups_list_their_instances_apart() {
+        let status = || json!({"observedGeneration": 1});
+        let zulu = Kind {
+            crd: "stores.zulu.example.com",
+            template: None,
+            instances: vec![object("middle", "shop", 1, status())],
+        };
+        let alpha = Kind {
+            crd: "stores.alpha.example.com",
+            template: None,
+            instances: vec![
+                object("zulu", "shop", 1, status()),
+                object("alpha", "shop", 1, status()),
+            ],
+        };
+        let list = list("shop", [zulu, alpha], &World::default(), &BTreeSet::new());
+        let rows: Vec<_> = list
+            .iter()
+            .map(|i| (i.kind.as_str(), i.crd.as_str(), i.name.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Store", "stores.alpha.example.com", "alpha"),
+                ("Store", "stores.alpha.example.com", "zulu"),
+                ("Store", "stores.zulu.example.com", "middle"),
+            ]
+        );
+    }
+
+    #[test]
     fn an_instance_lists_the_objects_its_status_names() {
         let mut status = json!({"observedGeneration": 1, "conditions": conditions(("True", "Rendered"), "True")});
         status["objects"] = json!([
@@ -774,13 +965,119 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&list[0].outputs).expect("json"),
             json!([
-                {"name": "host", "secret": false, "value": "a-server"},
-                {"name": "password", "secret": true},
+                {"name": "host", "secret": false, "value": "a-server", "masked": true, "copy": false, "link": false},
+                {"name": "password", "secret": true, "masked": true, "copy": false, "link": false},
             ])
         );
         assert_eq!(
             reveal_question("shop", "a-toy-binding").permission(),
             "get secrets/a-toy-binding in shop"
+        );
+    }
+
+    fn template_with(ui: Value) -> ResourceTemplate {
+        serde_json::from_value(json!({
+            "apiVersion": "appbahn.cloud/v1alpha1", "kind": "ResourceTemplate",
+            "metadata": {"name": "store"},
+            "spec": {
+                "crd": {"group": "templates.example.com", "kind": "Store", "plural": "stores", "version": "v1"},
+                "templateVersion": "1.0.0",
+                "ui": ui,
+            },
+        }))
+        .expect("a template")
+    }
+
+    #[test]
+    fn outputs_follow_their_hints_order_and_masking() {
+        let status = json!({"observedGeneration": 1, "outputs": [
+            {"name": "a", "secret": false, "value": "plain"},
+            {"name": "host", "secret": false, "value": "db"},
+            {"name": "password", "secret": true},
+            {"name": "site", "secret": false, "value": "https://shop.example.com"},
+            {"name": "token", "secret": false, "value": "t"},
+            {"name": "uri", "secret": true},
+        ]});
+        let template = template_with(json!({"outputs": {
+            "uri": {"label": "Connection string", "order": 1, "masked": true, "copy": true},
+            "password": {"order": 2, "masked": false, "copy": true},
+            "host": {"label": "Host", "order": 2},
+            "site": {"link": true},
+            "token": {"masked": true},
+        }}));
+        let kind = Kind {
+            crd: "stores.templates.example.com",
+            template: Some(&template),
+            instances: vec![object("a", "shop", 1, status)],
+        };
+        let outputs = list("shop", [kind], &World::default(), &BTreeSet::new())
+            .remove(0)
+            .outputs;
+        let shown: Vec<_> = outputs
+            .iter()
+            .map(|o| {
+                (
+                    o.name.as_str(),
+                    o.label.as_deref(),
+                    o.masked,
+                    o.copy,
+                    o.link,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("uri", Some("Connection string"), true, true, false),
+                // One order: by key. A secret stays masked.
+                ("host", Some("Host"), false, false, false),
+                ("password", None, true, true, false),
+                // No order: by key. No hint: masked.
+                ("a", None, true, false, false),
+                ("site", None, false, false, true),
+                ("token", None, true, false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_instance_has_the_values_of_its_template_s_columns_as_kubectl_prints_them() {
+        let template = template_with(json!({"columns": [
+            {"name": "Size", "value": "${params.size}"},
+            {"name": "Servers", "value": "${params.servers}"},
+            {"name": "TLS", "value": "${params.tls.enabled}"},
+            {"name": "Class", "value": "${params.storageClass}"},
+        ]}));
+        let mut o = object("a", "shop", 1, json!({}));
+        Arc::make_mut(&mut o).data["spec"] =
+            json!({"size": "large", "servers": 3, "tls": {"enabled": true}});
+        let kind = Kind {
+            crd: "stores.templates.example.com",
+            template: Some(&template),
+            instances: vec![o],
+        };
+        let columns = list("shop", [kind], &World::default(), &BTreeSet::new())
+            .remove(0)
+            .columns;
+        assert_eq!(
+            serde_json::to_value(&columns).expect("json"),
+            json!([
+                {"name": "Size", "value": "large"},
+                {"name": "Servers", "value": "3"},
+                {"name": "TLS", "value": "true"},
+                {"name": "Class", "value": null},
+            ])
+        );
+        // An instance of a kind whose template is gone has no columns.
+        let orphan = Kind {
+            crd: "stores.templates.example.com",
+            template: None,
+            instances: vec![object("b", "shop", 1, json!({}))],
+        };
+        assert!(
+            list("shop", [orphan], &World::default(), &BTreeSet::new())[0]
+                .columns
+                .is_empty()
         );
     }
 

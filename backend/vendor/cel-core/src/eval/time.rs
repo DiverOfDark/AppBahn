@@ -2,9 +2,26 @@
 //!
 //! This module provides functions to parse and format timestamps and durations
 //! according to CEL specification requirements. Calendar fields are computed
-//! here; only the time zone database comes from `jiff`.
+//! here; only the time zone database comes from `jiff`, or, in a build
+//! without it, from the host `set_zone_offsets` names.
+
+use std::sync::OnceLock;
 
 use super::value::{Duration, Timestamp};
+
+/// A host's time zones: the offset, in seconds east of UTC, of the zone
+/// with a name at an instant in Unix seconds, or `None` for a name that is
+/// not a zone.
+pub type ZoneOffsets = fn(&str, i64) -> Option<i32>;
+
+static ZONE_OFFSETS: OnceLock<ZoneOffsets> = OnceLock::new();
+
+/// Takes a named zone's offsets from `offsets` when the time zone database
+/// does not know the name: in a build without it, every zone's. The first
+/// call wins.
+pub fn set_zone_offsets(offsets: ZoneOffsets) {
+    let _ = ZONE_OFFSETS.set(offsets);
+}
 
 /// Parse an RFC 3339 timestamp string.
 ///
@@ -243,8 +260,16 @@ pub fn parse_timezone(tz: &str) -> Result<TimezoneInfo, String> {
         return Ok(TimezoneInfo::Iana(zone));
     }
 
-    // Try parsing as a fixed offset
-    parse_fixed_offset(tz).map(TimezoneInfo::Fixed)
+    // Try parsing as a fixed offset, then as a zone the host knows
+    let fixed = parse_fixed_offset(tz);
+    if fixed.is_err() {
+        if let Some(&offsets) = ZONE_OFFSETS.get() {
+            if offsets(tz, 0).is_some() {
+                return Ok(TimezoneInfo::Host(tz.to_string(), offsets));
+            }
+        }
+    }
+    fixed.map(TimezoneInfo::Fixed)
 }
 
 /// Parse a fixed UTC offset string like "+01:00", "-05:30", or "02:00", in
@@ -298,6 +323,8 @@ pub enum TimezoneInfo {
     Iana(jiff::tz::TimeZone),
     /// A fixed offset, in seconds east of UTC.
     Fixed(i32),
+    /// A zone of the host's, by its name.
+    Host(String, ZoneOffsets),
 }
 
 impl TimezoneInfo {
@@ -309,6 +336,7 @@ impl TimezoneInfo {
                 zone.to_offset(t).seconds()
             }
             TimezoneInfo::Fixed(offset) => *offset,
+            TimezoneInfo::Host(name, offsets) => offsets(name, ts.seconds)?,
         };
         CivilDateTime::from_unix(ts.seconds.checked_add(i64::from(offset))?, ts.nanos)
     }
@@ -528,6 +556,7 @@ mod tests {
         assert_eq!(format_duration(&d), "1.5s");
     }
 
+    #[cfg(feature = "tzdb")]
     #[test]
     fn test_parse_timezone_iana() {
         let tz = parse_timezone("America/New_York").unwrap();
@@ -537,6 +566,29 @@ mod tests {
             .datetime_from_timestamp(&Timestamp::new(1234567890, 0))
             .unwrap();
         assert_eq!((dt.day, dt.hour), (13, 18));
+    }
+
+    #[test]
+    fn test_parse_timezone_from_the_host() {
+        // Mars/Olympus, two hours east of UTC before the instant 100, then
+        // three; known only to this host.
+        set_zone_offsets(|name, seconds| {
+            (name == "Mars/Olympus").then_some(if seconds < 100 { 7200 } else { 10800 })
+        });
+        let tz = parse_timezone("Mars/Olympus").unwrap();
+        assert!(matches!(tz, TimezoneInfo::Host(..)));
+        let hour = |seconds| {
+            tz.datetime_from_timestamp(&Timestamp::new(seconds, 0))
+                .unwrap()
+                .hour
+        };
+        assert_eq!((hour(99), hour(100)), (2, 3));
+        // An offset is still an offset, and a name no one knows an error.
+        assert!(matches!(
+            parse_timezone("+05:30").unwrap(),
+            TimezoneInfo::Fixed(19800)
+        ));
+        assert!(parse_timezone("Venus/Maxwell").is_err());
     }
 
     #[test]

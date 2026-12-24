@@ -1,0 +1,81 @@
+{{- /* The bucket-ceph template, with the values of .Values.bucketCeph:
+the StorageClass of its claim, and its outputs' endpoint and region. Values
+it cannot use fail the install. */ -}}
+{{- if include "appbahn-templates.on" (list .Values.templates "bucket-ceph") }}
+{{- include "appbahn-templates.name" (list "bucketCeph.storageClassName" .Values.bucketCeph.storageClassName) }}
+{{- include "appbahn-templates.url" (list "bucketCeph.endpoint" .Values.bucketCeph.endpoint) }}
+{{- include "appbahn-templates.region" (list "bucketCeph.region" .Values.bucketCeph.region) }}
+---
+# A bucket on Ceph's object gateway, through Rook: one
+# `ObjectBucketClaim` per instance, whose bucket and access key land in a
+# binding Secret that follows the contract s3/v1.
+#
+# The platform runs the object store: a Rook `CephObjectStore`, served at
+# its gateway's Service, the chart's value `bucketCeph.endpoint`, in the
+# region `bucketCeph.region`, and the StorageClass
+# `bucketCeph.storageClassName` that provisions buckets in it. The class
+# retains a bucket and its objects when its claim is deleted, so an
+# instance can only keep its bucket: its `deletionPolicy` is `Retain`. Rook
+# draws the bucket's name from the instance's, so an instance made again
+# with the same name gets a new bucket.
+apiVersion: appbahn.cloud/v1alpha1
+kind: ResourceTemplate
+metadata:
+  name: bucket-ceph
+spec:
+  crd:
+    group: templates.appbahn.cloud
+    kind: BucketCeph
+    plural: bucketcephs
+    version: v1
+  templateVersion: 1.0.0
+  requiredCRDs:
+    - apiVersion: objectbucket.io/v1alpha1
+      kind: ObjectBucketClaim
+  installHint: "Install Rook with a Ceph object store and its bucket StorageClass: https://appbahn.cloud/docs/reference/buckets/"
+  deletionPolicies: [Retain]
+  parameters:
+    type: object
+    properties:
+      quota:
+        description: The most the bucket may hold, such as 10Gi; writes past it fail.
+        type: string
+        pattern: "^[1-9][0-9]*(Mi|Gi|Ti)$"
+        default: 10Gi
+  manifests:
+    - id: claim
+      template:
+        apiVersion: objectbucket.io/v1alpha1
+        kind: ObjectBucketClaim
+        metadata:
+          name: ${resource.metadata.name}
+        spec:
+          generateBucketName: ${resource.metadata.name}
+          storageClassName: {{ .Values.bucketCeph.storageClassName | toJson }}
+          additionalConfig:
+            maxSize: ${params.quota}
+  readyWhen: ${has(claim.status.phase) && claim.status.phase == 'Bound'}
+  provides:
+    - s3/v1
+  # Rook writes the access key to a Secret named after the claim, which
+  # the claim owns.
+  outputs:
+    endpoint: {{ .Values.bucketCeph.endpoint | toJson }}
+    region: {{ .Values.bucketCeph.region | toJson }}
+    bucket: ${claim.spec.bucketName}
+    authMode: keys
+    accessKeyId: ${secret(claim.metadata.name).AWS_ACCESS_KEY_ID}
+    secretAccessKey: ${secret(claim.metadata.name).AWS_SECRET_ACCESS_KEY}
+  ui:
+    title: Bucket
+    description: S3-compatible object storage on Ceph
+    icon: bucket
+    category: data
+    outputs:
+      endpoint: { label: Endpoint, order: 1, copy: true }
+      region: { label: Region, order: 2 }
+      bucket: { label: Bucket, order: 3, copy: true }
+      authMode: { label: Authentication, order: 4 }
+      accessKeyId: { label: Access key ID, order: 5, masked: true, copy: true }
+      secretAccessKey: { label: Secret access key, order: 6, masked: true, copy: true }
+{{- end }}

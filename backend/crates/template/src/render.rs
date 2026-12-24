@@ -47,7 +47,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value};
 
-use crate::check::{self, ForEach, Rejection, Source, expressions, is_call, roots};
+use crate::check::{self, ForEach, OUTPUTS_FROM, Rejection, Source, expressions, is_call, roots};
 use crate::mapping::{self, EXPAND_FUNCTION};
 use crate::parameters::SecretParameters;
 use crate::path::{FieldPath, at};
@@ -95,6 +95,8 @@ pub struct Renderer {
     manifests: Vec<Compiled>,
     ready_when: Option<(String, Program)>,
     outputs: Vec<Output>,
+    /// The outputs the template cannot list: one expression giving a map.
+    outputs_from: Option<Output>,
     provides: Vec<ContractRef>,
     /// The expressions that read a secret value, by their text.
     secret_reads: BTreeSet<String>,
@@ -370,30 +372,42 @@ impl Renderer {
             }
         };
         let ids: BTreeSet<&str> = spec.manifests.iter().map(|m| m.id.as_str()).collect();
-        let mut outputs = Vec::new();
-        for (key, text) in &spec.outputs {
-            let place = format!("output {key:?}");
+        let compile_output = |key: &str, place: &str, text: &str, at: Vec<crate::path::Step>| {
             let mut programs = BTreeMap::new();
             let mut reads = BTreeSet::new();
             let exprs = expressions(text).map_err(|m| {
                 Rejection::new(check::reason::INVALID_EXPRESSION, format!("{place}: {m}"))
-                    .at(at!["outputs", key])
+                    .at(at.clone())
             })?;
             for expr in exprs {
                 reads.extend(roots(expr).into_iter().filter(|r| ids.contains(r.as_str())));
-                let program = check::program(&vars.env, &place, expr)
-                    .map_err(|r| r.at(at!["outputs", key]))?;
+                let program =
+                    check::program(&vars.env, place, expr).map_err(|r| r.at(at.clone()))?;
                 programs.insert(expr.to_owned(), program);
             }
             let waits = waits(&reads);
-            outputs.push(Output {
-                key: key.clone(),
-                text: text.clone(),
+            Ok::<_, Rejection>(Output {
+                key: key.to_owned(),
+                text: text.to_owned(),
                 programs,
                 reads,
                 waits,
-            });
+            })
+        };
+        let mut outputs = Vec::new();
+        for (key, text) in &spec.outputs {
+            let place = format!("output {key:?}");
+            outputs.push(compile_output(key, &place, text, at!["outputs", key])?);
         }
+        let outputs_from = match &spec.outputs_from {
+            None => None,
+            Some(text) => Some(compile_output(
+                OUTPUTS_FROM,
+                OUTPUTS_FROM,
+                text,
+                at![OUTPUTS_FROM],
+            )?),
+        };
         let provides = spec
             .provides
             .iter()
@@ -418,7 +432,12 @@ impl Renderer {
                     .keys()
                     .chain(m.for_each.iter().flat_map(|f| f.key_programs.keys()))
             })
-            .chain(outputs.iter().flat_map(|o| o.programs.keys()))
+            .chain(
+                outputs
+                    .iter()
+                    .chain(&outputs_from)
+                    .flat_map(|o| o.programs.keys()),
+            )
             .chain(ready_when.iter().map(|(e, _)| e))
             .filter(|e| tracer.source(e).is_some())
             .cloned()
@@ -431,6 +450,7 @@ impl Renderer {
             manifests,
             ready_when,
             outputs,
+            outputs_from,
             provides,
             secret_reads,
             random: Arc::new(secure_random),
@@ -454,7 +474,13 @@ impl Renderer {
 
     /// Whether the template has outputs.
     pub fn has_outputs(&self) -> bool {
-        !self.outputs.is_empty()
+        !self.outputs.is_empty() || self.outputs_from.is_some()
+    }
+
+    /// Whether `key` is an output `outputsFrom` gave, which is secret, and
+    /// not one the template lists.
+    pub fn is_unlisted_output(&self, key: &str) -> bool {
+        self.outputs_from.is_some() && !self.outputs.iter().any(|o| o.key == key)
     }
 
     /// The types of the template's own conditions.
@@ -677,6 +703,51 @@ impl Renderer {
                 }
             };
             out.insert(output.key.clone(), text);
+        }
+        if let Some(from) = &self.outputs_from {
+            let bindings = self.bindings(
+                OUTPUTS_FROM,
+                instance,
+                deps,
+                &from.reads,
+                |id| observed.get(id),
+                secrets,
+            )?;
+            let value = self
+                .fill_text(
+                    &from.programs,
+                    &from.waits,
+                    &from.text,
+                    &bindings,
+                    OUTPUTS_FROM,
+                )?
+                .unwrap_or(Value::Null);
+            let failed = |message: String| Problem::Failed {
+                place: OUTPUTS_FROM.to_owned(),
+                message,
+            };
+            let entries = match value {
+                Value::Object(entries) => entries,
+                Value::Null => Map::new(),
+                v => return Err(failed(format!("gives {}, not a map", shape(&v)))),
+            };
+            for (key, value) in entries {
+                if let Some(why) = unlisted_key_fault(&key, &out) {
+                    return Err(failed(format!("gives the key {key:?}, {why}")));
+                }
+                let text = match value {
+                    Value::String(s) => s,
+                    Value::Null => String::new(),
+                    v @ (Value::Number(_) | Value::Bool(_)) => v.to_string(),
+                    v => {
+                        return Err(failed(format!(
+                            "gives {} for the key {key:?}; an output is text, a number or a bool",
+                            shape(&v)
+                        )));
+                    }
+                };
+                out.insert(key, text);
+            }
         }
         Ok(out)
     }
@@ -1252,6 +1323,25 @@ fn shape(v: &Value) -> &'static str {
         Value::Number(_) => "a number",
         Value::Bool(_) => "a bool",
         Value::Null => "null",
+    }
+}
+
+/// Why `key`, given by `outputsFrom`, cannot be an output, if it cannot:
+/// `listed` holds the outputs the template lists.
+fn unlisted_key_fault(key: &str, listed: &BTreeMap<String, String>) -> Option<&'static str> {
+    let valid = !key.is_empty()
+        && key.len() <= 253
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    if !valid {
+        Some("which cannot be a Secret's key: letters, digits, -, _ and . only")
+    } else if key == "type" || key == "provider" {
+        Some("which the binding Secret's layout holds")
+    } else if listed.contains_key(key) {
+        Some("which the template's outputs also list")
+    } else {
+        None
     }
 }
 
@@ -1928,6 +2018,87 @@ mod tests {
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .collect()
         );
+    }
+
+    /// The provider, with the keys of a store's Secret as outputs too.
+    fn listing() -> ResourceTemplateSpec {
+        let mut spec = provider();
+        spec.outputs_from = Some("${secret(server.metadata.name + '-store')}".to_owned());
+        spec
+    }
+
+    fn store(keys: &[(&str, &str)]) -> Secrets {
+        let app = [("username", "app"), ("password", "app-pw")];
+        [("shop-app", &app[..]), ("shop-store", keys)]
+            .into_iter()
+            .map(|(name, keys)| {
+                let keys = keys
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect();
+                (name.to_owned(), keys)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn outputs_from_adds_each_key_of_its_map_as_an_unlisted_output() {
+        let renderer = Renderer::new(&listing()).expect("a renderer");
+        assert!(renderer.has_outputs());
+        let shop = json!({"metadata": {"name": "shop", "namespace": "prod"}, "spec": {}});
+        let live = observed(&[(
+            "server",
+            json!({"metadata": {"name": "shop"}, "data": {"port": "5432"}}),
+        )]);
+        let secrets = store(&[("api-key", "k1"), ("TOKEN", "t0"), ("ca.crt", "pem")]);
+        let outputs = renderer
+            .outputs(&shop, &Value::Null, &live, &secrets)
+            .expect("outputs");
+        assert_eq!(
+            outputs.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["TOKEN", "api-key", "ca.crt", "host", "port", "tls", "uri"]
+        );
+        assert_eq!(outputs["api-key"], "k1");
+        assert_eq!(outputs["host"], "shop.example");
+        assert!(renderer.is_unlisted_output("api-key"));
+        assert!(!renderer.is_unlisted_output("host"));
+        let plain = Renderer::new(&provider()).expect("a renderer");
+        assert!(!plain.is_unlisted_output("api-key"));
+        // Until the store's Secret is there, the outputs wait for it.
+        assert_eq!(
+            renderer.outputs(
+                &shop,
+                &Value::Null,
+                &live,
+                &store(&[]).into_iter().take(1).collect()
+            ),
+            Err(Problem::Secret {
+                place: OUTPUTS_FROM.into(),
+                name: "shop-store".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_key_outputs_from_cannot_give_stops_the_outputs_naming_it() {
+        let renderer = Renderer::new(&listing()).expect("a renderer");
+        let shop = json!({"metadata": {"name": "shop", "namespace": "prod"}, "spec": {}});
+        let live = observed(&[(
+            "server",
+            json!({"metadata": {"name": "shop"}, "data": {"port": "5432"}}),
+        )]);
+        for key in ["host", "type", "provider", "a b", "ключ"] {
+            let secrets = store(&[("fine", "v1"), (key, "hidden-value")]);
+            let problem = renderer
+                .outputs(&shop, &Value::Null, &live, &secrets)
+                .expect_err(key);
+            let Problem::Failed { place, message } = &problem else {
+                panic!("{key}: {problem:?}");
+            };
+            assert_eq!(place, OUTPUTS_FROM);
+            assert!(message.contains(&format!("{key:?}")), "{key}: {message}");
+            assert!(!problem.to_string().contains("hidden-value"), "{problem}");
+        }
     }
 
     #[test]
