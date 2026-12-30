@@ -47,19 +47,19 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value};
 
-use crate::check::{self, ForEach, OUTPUTS_FROM, Rejection, Source, expressions, is_call, roots};
+use crate::check;
+use crate::expr::{self, expressions, is_call, roots};
 use crate::mapping::{self, EXPAND_FUNCTION};
 use crate::parameters::SecretParameters;
 use crate::path::{FieldPath, at};
 use crate::refs::{self, REFS};
+use crate::rejection::{Rejection, reason};
+use crate::scope::{self, ForEach, OUTPUTS_FROM, Source};
 use crate::secrets::{self, SECRET_FUNCTION};
 use crate::slots::DEPS;
 
 /// The Secrets `secret()` reads, by name: each its keys, with their values.
 pub type Secrets = BTreeMap<String, BTreeMap<String, String>>;
-
-/// The function that draws random letters and digits: `randomString(n)`.
-pub const RANDOM_FUNCTION: &str = "randomString";
 
 /// The characters `randomString()` draws from.
 const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -267,6 +267,43 @@ pub async fn with_secrets<T, E, F: Future<Output = Result<Read, E>>>(
     Ok(Err(Unread::TooMany))
 }
 
+/// What an instance applied so far, which decides the Secrets its
+/// expressions may read with `secret()`: one it rendered itself, or one an
+/// object it applied owns.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+    /// The uids of the objects applied.
+    pub owners: BTreeSet<String>,
+    /// The names of the Secrets rendered.
+    pub rendered: BTreeSet<String>,
+}
+
+impl Applied {
+    /// Notes an object as the API server has it once applied.
+    pub fn note(&mut self, live: &Value) {
+        if let Some(uid) = live["metadata"]["uid"].as_str() {
+            self.owners.insert(uid.to_owned());
+        }
+        if live["apiVersion"] == "v1"
+            && live["kind"] == "Secret"
+            && let Some(name) = live["metadata"]["name"].as_str()
+        {
+            self.rendered.insert(name.to_owned());
+        }
+    }
+
+    /// Why the Secret `name`, whose owners have the uids `owned_by`, may not
+    /// be read, if it may not.
+    pub fn refusal<'a>(
+        &self,
+        name: &str,
+        mut owned_by: impl Iterator<Item = &'a str>,
+    ) -> Option<String> {
+        let owned = self.rendered.contains(name) || owned_by.any(|uid| self.owners.contains(uid));
+        (!owned).then(|| format!("the Secret {name}, which no object the instance renders owns"))
+    }
+}
+
 /// Every manifest rendered at once, without a cluster.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
@@ -288,14 +325,14 @@ impl Renderer {
     /// Checks the template and compiles its expressions.
     pub fn new(spec: &ResourceTemplateSpec) -> Result<Renderer, Rejection> {
         let checked = check::check(spec)?;
-        let vars = check::environment(&checked.parameters, spec)?;
-        let reads = check::reads(spec)?;
+        let vars = scope::environment(&checked.parameters, spec)?;
+        let reads = expr::reads(spec)?;
         let mut manifests = Vec::new();
-        for i in check::order(spec)? {
+        for i in expr::order(spec)? {
             let manifest = &spec.manifests[i];
             let within = at!["manifests", i];
-            let for_each = check::for_each(&vars, manifest).map_err(|r| r.within(&within))?;
-            let include_when = check::include_when(&vars, manifest)
+            let for_each = scope::for_each(&vars, manifest).map_err(|r| r.within(&within))?;
+            let include_when = scope::include_when(&vars, manifest)
                 .map_err(|r| r.within(&within))?
                 .map(|program| {
                     let text = manifest.include_when.as_deref().unwrap_or_default().trim();
@@ -307,11 +344,11 @@ impl Renderer {
                 });
             let env = for_each.as_ref().map_or(&vars.env, |f| &f.env);
             let mut programs = BTreeMap::new();
-            for found in check::manifest_expressions(manifest).map_err(|r| r.within(&within))? {
+            for found in expr::manifest_expressions(manifest).map_err(|r| r.within(&within))? {
                 if let std::collections::btree_map::Entry::Vacant(entry) =
                     programs.entry(found.expr)
                 {
-                    let program = check::program(env, &found.place, entry.key())
+                    let program = expr::program(env, &found.place, entry.key())
                         .map_err(|r| r.at(found.at.clone()).within(&within))?;
                     entry.insert(program);
                 }
@@ -322,15 +359,11 @@ impl Renderer {
                 .map(|y| FieldPath::parse(y))
                 .collect::<Result<_, _>>()
                 .map_err(|m| {
-                    Rejection::new(check::reason::INVALID_MANIFEST, m).at(at![
-                        "manifests",
-                        i,
-                        "yields"
-                    ])
+                    Rejection::new(reason::INVALID_MANIFEST, m).at(at!["manifests", i, "yields"])
                 })?;
             let is_secret = secrets::is_secret(manifest);
             let mut random_string_data = Vec::new();
-            for field in check::random_fields(manifest).map_err(|r| r.within(&within))? {
+            for field in scope::random_fields(manifest).map_err(|r| r.within(&within))? {
                 let field = match field.segments() {
                     [data, key] if is_secret && data == "stringData" => {
                         random_string_data.push(key.clone());
@@ -343,7 +376,7 @@ impl Renderer {
                 }
             }
             let mut waits = waits(&reads[i]);
-            if check::slot_of(manifest).is_some() {
+            if scope::slot_of(manifest).is_some() {
                 waits.insert("each".to_owned());
             }
             manifests.push(Compiled {
@@ -366,7 +399,7 @@ impl Renderer {
                     .ok()
                     .and_then(|e| e.first().map(|e| (*e).to_owned()))
                     .unwrap_or_default();
-                let program = check::program(&vars.env, "readyWhen", &expr)
+                let program = expr::program(&vars.env, "readyWhen", &expr)
                     .map_err(|r| r.at(at!["readyWhen"]))?;
                 Some((expr, program))
             }
@@ -376,13 +409,12 @@ impl Renderer {
             let mut programs = BTreeMap::new();
             let mut reads = BTreeSet::new();
             let exprs = expressions(text).map_err(|m| {
-                Rejection::new(check::reason::INVALID_EXPRESSION, format!("{place}: {m}"))
-                    .at(at.clone())
+                Rejection::new(reason::INVALID_EXPRESSION, format!("{place}: {m}")).at(at.clone())
             })?;
             for expr in exprs {
                 reads.extend(roots(expr).into_iter().filter(|r| ids.contains(r.as_str())));
                 let program =
-                    check::program(&vars.env, place, expr).map_err(|r| r.at(at.clone()))?;
+                    expr::program(&vars.env, place, expr).map_err(|r| r.at(at.clone()))?;
                 programs.insert(expr.to_owned(), program);
             }
             let waits = waits(&reads);
@@ -413,14 +445,14 @@ impl Renderer {
             .iter()
             .map(|p| ContractRef::parse(p))
             .collect::<Result<_, _>>()
-            .map_err(|m| Rejection::new(check::reason::INVALID_CONTRACT, m).at(at!["provides"]))?;
+            .map_err(|m| Rejection::new(reason::INVALID_CONTRACT, m).at(at!["provides"]))?;
         let mut conditions = BTreeMap::new();
         for (type_, text) in &spec.conditions {
             let expr = expressions(text)
                 .ok()
                 .and_then(|e| e.first().map(|e| (*e).to_owned()))
                 .unwrap_or_default();
-            let program = check::program(&vars.env, &format!("condition {type_:?}"), &expr)
+            let program = expr::program(&vars.env, &format!("condition {type_:?}"), &expr)
                 .map_err(|r| r.at(at!["conditions", type_]))?;
             conditions.insert(type_.clone(), (expr, program));
         }
@@ -688,20 +720,10 @@ impl Renderer {
                     &place,
                 )?
                 .unwrap_or(Value::Null);
-            let text = match value {
-                Value::String(s) => s,
-                Value::Null => String::new(),
-                v @ (Value::Number(_) | Value::Bool(_)) => v.to_string(),
-                v => {
-                    return Err(Problem::Failed {
-                        place,
-                        message: format!(
-                            "gives {}; an output is text, a number or a bool",
-                            shape(&v)
-                        ),
-                    });
-                }
-            };
+            let text = as_text(value).map_err(|v| Problem::Failed {
+                place,
+                message: format!("gives {}; an output is text, a number or a bool", shape(&v)),
+            })?;
             out.insert(output.key.clone(), text);
         }
         if let Some(from) = &self.outputs_from {
@@ -735,17 +757,12 @@ impl Renderer {
                 if let Some(why) = unlisted_key_fault(&key, &out) {
                     return Err(failed(format!("gives the key {key:?}, {why}")));
                 }
-                let text = match value {
-                    Value::String(s) => s,
-                    Value::Null => String::new(),
-                    v @ (Value::Number(_) | Value::Bool(_)) => v.to_string(),
-                    v => {
-                        return Err(failed(format!(
-                            "gives {} for the key {key:?}; an output is text, a number or a bool",
-                            shape(&v)
-                        )));
-                    }
-                };
+                let text = as_text(value).map_err(|v| {
+                    failed(format!(
+                        "gives {} for the key {key:?}; an output is text, a number or a bool",
+                        shape(&v)
+                    ))
+                })?;
                 out.insert(key, text);
             }
         }
@@ -1231,17 +1248,12 @@ impl Renderer {
         for (expr, value) in exprs.iter().zip(values) {
             let body = expr.as_ptr() as usize - text.as_ptr() as usize;
             out.push_str(&text[rest..body - 2]);
-            match value {
-                Value::String(s) => out.push_str(&s),
-                Value::Null => {}
-                v @ (Value::Number(_) | Value::Bool(_)) => out.push_str(&v.to_string()),
-                v => {
-                    return Err(failed(format!(
-                        "${{{expr}}} gives {}, which cannot be written into text; give the whole value its own field",
-                        shape(&v)
-                    )));
-                }
-            }
+            out.push_str(&as_text(value).map_err(|v| {
+                failed(format!(
+                    "${{{expr}}} gives {}, which cannot be written into text; give the whole value its own field",
+                    shape(&v)
+                ))
+            })?);
             rest = body + expr.len() + 1;
         }
         out.push_str(&text[rest..]);
@@ -1312,6 +1324,17 @@ fn holds_secret(object: &Value) -> bool {
         || object
             .as_object()
             .is_some_and(|map| map.values().any(is_secret))
+}
+
+/// A value as text: a string as it is, null as nothing, a number or a bool
+/// as JSON writes it; any other value back, for the caller's message.
+fn as_text(value: Value) -> Result<String, Value> {
+    match value {
+        Value::String(s) => Ok(s),
+        Value::Null => Ok(String::new()),
+        v @ (Value::Number(_) | Value::Bool(_)) => Ok(v.to_string()),
+        v => Err(v),
+    }
 }
 
 /// What kind of value `v` is, without showing it: a value may be secret.
@@ -2243,7 +2266,7 @@ mod tests {
             let mut spec = optional_store();
             change(&mut spec);
             let r = crate::check(&spec).expect_err("refused");
-            assert_eq!(r.reason, check::reason::INVALID_INCLUDE_WHEN, "{r}");
+            assert_eq!(r.reason, reason::INVALID_INCLUDE_WHEN, "{r}");
             r.message
         };
         let set = |text: &'static str| {
@@ -2422,5 +2445,23 @@ mod tests {
             json!("${resource.spec.token}");
         let r = Renderer::new(&reading).expect_err("no such field");
         assert!(r.message.contains("undefined field 'token'"), "{r}");
+    }
+
+    #[test]
+    fn secret_reads_only_a_secret_the_instance_rendered_or_one_its_objects_own() {
+        let mut applied = Applied::default();
+        applied.note(&json!({"apiVersion": "v1", "kind": "ConfigMap",
+                             "metadata": {"name": "server", "uid": "u-1"}}));
+        applied.note(&json!({"apiVersion": "v1", "kind": "Secret",
+                             "metadata": {"name": "env", "uid": "u-2"}}));
+        assert_eq!(applied.refusal("env", std::iter::empty()), None);
+        assert_eq!(
+            applied.refusal("server-app", ["u-0", "u-1"].into_iter()),
+            None
+        );
+        assert_eq!(
+            applied.refusal("other", ["u-9"].into_iter()).as_deref(),
+            Some("the Secret other, which no object the instance renders owns")
+        );
     }
 }

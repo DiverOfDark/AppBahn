@@ -1009,3 +1009,289 @@ spec:
       storage: true
       subresources:
         status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: appbahn
+  name: projects.appbahn.cloud
+spec:
+  group: appbahn.cloud
+  names:
+    kind: Project
+    plural: projects
+    singular: project
+  scope: Cluster
+  versions:
+    - additionalPrinterColumns:
+        - jsonPath: .spec.environments[*].name
+          name: Environments
+          type: string
+        - jsonPath: .status.conditions[?(@.type=="Ready")].status
+          name: Ready
+          type: string
+        - jsonPath: .metadata.creationTimestamp
+          name: Age
+          type: date
+      name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          description: Auto-generated derived type for ProjectSpec via `CustomResource`
+          properties:
+            spec:
+              description: |-
+                A project: the teams that own it and its persistent environments, each a
+                namespace. Cluster-scoped and authored in Git. The controller creates and
+                labels each environment's namespace, and keeps a namespace whose
+                environment is removed, unless its deletion policy says otherwise.
+              properties:
+                environments:
+                  description: |-
+                    The persistent environments, such as `dev` and `prod`, each with a
+                    name of its own.
+                  items:
+                    description: A persistent environment of a project.
+                    properties:
+                      deletionPolicy:
+                        default: Orphan
+                        description: |-
+                          What removing the environment does to its namespace: `Orphan`, the
+                          default, keeps it running; `Delete` deletes it.
+                        enum:
+                          - Orphan
+                          - Delete
+                        type: string
+                      limits:
+                        description: |-
+                          The items of the LimitRange `appbahn` the controller keeps in its
+                          namespace, such as the requests a container gets when it sets none;
+                          none, the default, keeps none.
+                        items:
+                          description: >-
+                            LimitRangeItem defines a min/max usage limit for any resource that matches on kind.
+                          properties:
+                            default:
+                              additionalProperties:
+                                anyOf:
+                                  - type: integer
+                                  - type: string
+                                pattern: >-
+                                  ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              description: >-
+                                Default resource requirement limit value by resource name if resource limit is omitted.
+                              type: object
+                            defaultRequest:
+                              additionalProperties:
+                                anyOf:
+                                  - type: integer
+                                  - type: string
+                                pattern: >-
+                                  ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              description: >-
+                                DefaultRequest is the default resource requirement request value by resource name if resource request is omitted.
+                              type: object
+                            max:
+                              additionalProperties:
+                                anyOf:
+                                  - type: integer
+                                  - type: string
+                                pattern: >-
+                                  ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              description: Max usage constraints on this kind by resource name.
+                              type: object
+                            maxLimitRequestRatio:
+                              additionalProperties:
+                                anyOf:
+                                  - type: integer
+                                  - type: string
+                                pattern: >-
+                                  ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              description: >-
+                                MaxLimitRequestRatio if specified, the named resource must have a request and limit that are both non-zero where limit divided by request is less than or equal to the enumerated value; this represents the max burst for the named resource.
+                              type: object
+                            min:
+                              additionalProperties:
+                                anyOf:
+                                  - type: integer
+                                  - type: string
+                                pattern: >-
+                                  ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              description: Min usage constraints on this kind by resource name.
+                              type: object
+                            type:
+                              description: Type of resource that this limit applies to.
+                              type: string
+                          required:
+                            - type
+                          type: object
+                        maxItems: 8
+                        type: array
+                      name:
+                        description: Its name, such as `dev`.
+                        maxLength: 63
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                      quota:
+                        additionalProperties:
+                          anyOf:
+                            - type: integer
+                            - type: string
+                          pattern: >-
+                            ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          The hard limits of the ResourceQuota `appbahn` the controller keeps
+                          in its namespace, such as `requests.memory: 8Gi`; none, the default,
+                          keeps none.
+                        maxProperties: 64
+                        type: object
+                      targets:
+                        description: |-
+                          Where it runs: one namespace of this cluster, which no other
+                          environment of the project names.
+                        items:
+                          description: The namespace an environment runs in.
+                          properties:
+                            namespace:
+                              description: The namespace, created when it does not exist.
+                              maxLength: 63
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                              type: string
+                          required:
+                            - namespace
+                          type: object
+                        maxItems: 1
+                        minItems: 1
+                        type: array
+                    required:
+                      - name
+                      - targets
+                    type: object
+                  maxItems: 32
+                  type: array
+                  x-kubernetes-list-map-keys:
+                    - name
+                  x-kubernetes-list-type: map
+                  x-kubernetes-validations:
+                    - message: two environments name the same namespace
+                      rule: >-
+                        self.all(e, self.map(f, f.targets[0].namespace).filter(n, n == e.targets[0].namespace).size() == 1)
+                owners:
+                  description: The teams that own the project, by name.
+                  items:
+                    maxLength: 253
+                    type: string
+                  maxItems: 32
+                  type: array
+              type: object
+            status:
+              description: What the controller found when it last reconciled a project.
+              nullable: true
+              properties:
+                conditions:
+                  description: |-
+                    `Ready`: whether every environment's namespace is in place, and why
+                    not.
+                  items:
+                    description: >-
+                      Condition contains details for one aspect of the current state of this API Resource.
+                    properties:
+                      lastTransitionTime:
+                        description: >-
+                          lastTransitionTime is the last time the condition transitioned from one status to another. This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                        format: date-time
+                        type: string
+                      message:
+                        description: >-
+                          message is a human readable message indicating details about the transition. This may be an empty string.
+                        type: string
+                      observedGeneration:
+                        description: >-
+                          observedGeneration represents the .metadata.generation that the condition was set based upon. For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date with respect to the current state of the instance.
+                        format: int64
+                        type: integer
+                      reason:
+                        description: >-
+                          reason contains a programmatic identifier indicating the reason for the condition's last transition. Producers of specific condition types may define expected values and meanings for this field, and whether the values are considered a guaranteed API. The value should be a CamelCase string. This field may not be empty.
+                        type: string
+                      status:
+                        description: status of the condition, one of True, False, Unknown.
+                        type: string
+                      type:
+                        description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                        type: string
+                    required:
+                      - lastTransitionTime
+                      - message
+                      - reason
+                      - status
+                      - type
+                    type: object
+                  type: array
+                environments:
+                  description: Each environment, in the order of the spec, with its namespace.
+                  items:
+                    description: An environment's namespace, and whether it is in place.
+                    properties:
+                      message:
+                        description: Why it is not ready.
+                        nullable: true
+                        type: string
+                      name:
+                        description: The environment.
+                        type: string
+                      namespace:
+                        description: Its namespace.
+                        type: string
+                      ready:
+                        description: Whether the namespace exists and carries the environment's labels.
+                        type: boolean
+                    required:
+                      - name
+                      - namespace
+                      - ready
+                    type: object
+                  type: array
+                observedGeneration:
+                  description: The generation the status describes.
+                  format: int64
+                  nullable: true
+                  type: integer
+                orphaned:
+                  description: |-
+                    The namespaces of environments the project no longer has, which
+                    keep running, sorted by name.
+                  items:
+                    description: |-
+                      A namespace that still carries a project's label, of an environment the
+                      project no longer has.
+                    properties:
+                      environment:
+                        description: The environment it was, by its label.
+                        type: string
+                      namespace:
+                        description: The namespace.
+                        type: string
+                    required:
+                      - environment
+                      - namespace
+                    type: object
+                  type: array
+              type: object
+          required:
+            - spec
+          title: Project
+          type: object
+          x-kubernetes-validations:
+            - message: "a project's name is the value of its namespaces' label: at most 63 characters"
+              rule: self.metadata.name.size() <= 63
+      served: true
+      storage: true
+      subresources:
+        status: {}

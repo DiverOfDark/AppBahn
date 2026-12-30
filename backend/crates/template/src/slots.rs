@@ -375,13 +375,9 @@ pub(crate) fn reached(
 }
 
 /// The type of `deps`: an object with a field per slot, whose `outputs` are
-/// a map from key to text, or, with `keys`, an object with the keys of the
-/// slot's contract. With the slot `*`, a map from each resource's name to
-/// what it gives.
-pub(crate) fn deps_type(
-    requires: &BTreeMap<String, Slot>,
-    keys: impl Fn(&str) -> Option<Vec<String>>,
-) -> Type {
+/// a map from key to text. With the slot `*`, a map from each resource's
+/// name to what it gives.
+pub(crate) fn deps_type(requires: &BTreeMap<String, Slot>) -> Type {
     if requires.contains_key(ANY_SLOT) {
         return Type::Map(
             Box::new(Type::String),
@@ -391,27 +387,24 @@ pub(crate) fn deps_type(
     let fields = requires
         .iter()
         .map(|(slot, declared)| {
-            let outputs = match keys(slot) {
-                Some(keys) => Type::Object(Arc::new(ObjectType::new(
-                    format!("{DEPS}.{slot}.outputs"),
-                    keys.into_iter().map(|k| (k, Type::String)).collect(),
-                ))),
-                None => Type::Map(Box::new(Type::String), Box::new(Type::String)),
-            };
-            let mut one = BTreeMap::from([
-                ("outputs".to_owned(), outputs),
-                ("bindingSecret".to_owned(), Type::String),
-            ]);
-            let ty = if declared.multiple {
-                one.insert("name".to_owned(), Type::String);
-                let entry = ObjectType::new(format!("{DEPS}.{slot}.@entry"), one);
-                Type::Map(
-                    Box::new(Type::String),
-                    Box::new(Type::Object(Arc::new(entry))),
-                )
-            } else {
-                Type::Object(Arc::new(ObjectType::new(format!("{DEPS}.{slot}"), one)))
-            };
+            if !declared.multiple {
+                return (slot.clone(), Filled::object_type(format!("{DEPS}.{slot}")));
+            }
+            let entry = ObjectType::new(
+                format!("{DEPS}.{slot}.@entry"),
+                BTreeMap::from([
+                    (
+                        "outputs".to_owned(),
+                        Type::Map(Box::new(Type::String), Box::new(Type::String)),
+                    ),
+                    ("bindingSecret".to_owned(), Type::String),
+                    ("name".to_owned(), Type::String),
+                ]),
+            );
+            let ty = Type::Map(
+                Box::new(Type::String),
+                Box::new(Type::Object(Arc::new(entry))),
+            );
             (slot.clone(), ty)
         })
         .collect();
@@ -419,9 +412,9 @@ pub(crate) fn deps_type(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::check::reason;
+    use crate::rejection::reason;
     use crate::{Renderer, Secrets, check, check_contracts};
     use appbahn_api::{ContractSpec, ResourceTemplateSpec};
     use std::sync::LazyLock;
@@ -434,8 +427,24 @@ mod tests {
         .expect("a contract")
     });
 
-    fn toy(name: &str) -> Option<&'static ContractSpec> {
+    /// The contract `toy/v1`, with the keys `host` and a secret `password`.
+    pub(crate) fn toy(name: &str) -> Option<&'static ContractSpec> {
         (name == "toy-v1").then_some(&*TOY)
+    }
+
+    /// Each entry, filled with the output `host`, its resource's name, and
+    /// the binding Secret `<name>-binding`.
+    fn filled_by_name(found: Vec<Entry>) -> Vec<(Entry, Filled)> {
+        found
+            .into_iter()
+            .map(|e| {
+                let filled = Filled {
+                    outputs: Some(BTreeMap::from([("host".to_owned(), e.name.clone())])),
+                    binding_secret: format!("{}-binding", e.name),
+                };
+                (e, filled)
+            })
+            .collect()
     }
 
     /// A template with a slot `db` and a list slot `topics`, both of the
@@ -825,16 +834,7 @@ mod tests {
             "topics": {"orders": {"ref": {"kind": "Topic", "name": "orders"}}},
         }}});
         let found = entries(&slots, &instance);
-        let given: Vec<_> = found
-            .into_iter()
-            .map(|e| {
-                let filled = Filled {
-                    outputs: Some(BTreeMap::from([("host".to_owned(), e.name.clone())])),
-                    binding_secret: format!("{}-binding", e.name),
-                };
-                (e, filled)
-            })
-            .collect();
+        let given = filled_by_name(found);
         assert_eq!(
             value(&slots, &given),
             json!({
@@ -922,16 +922,7 @@ mod tests {
         );
         assert!(unfilled(&slots, &[]).is_empty(), "none is required");
         assert_eq!(declared(&slots, "db"), slots.get("*"));
-        let given: Vec<_> = found
-            .into_iter()
-            .map(|e| {
-                let filled = Filled {
-                    outputs: Some(BTreeMap::from([("host".to_owned(), e.name.clone())])),
-                    binding_secret: format!("{}-binding", e.name),
-                };
-                (e, filled)
-            })
-            .collect();
+        let given = filled_by_name(found);
         assert_eq!(
             value(&slots, &given),
             json!({

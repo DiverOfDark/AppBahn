@@ -14,6 +14,9 @@ data:
   APPBAHN_OIDC_CLIENT_ID: {{ required "ui.oidc.clientId is required" .Values.ui.oidc.clientId | quote }}
   APPBAHN_OIDC_SCOPES: {{ .Values.ui.oidc.scopes | quote }}
   RUST_LOG: {{ .Values.ui.logLevel | quote }}
+  {{- with .Values.ui.scripts }}
+  APPBAHN_UI_SCRIPTS: {{ join " " . | quote }}
+  {{- end }}
   {{- if .Values.ui.oidc.ca }}
   APPBAHN_OIDC_CA_FILE: /etc/appbahn-ui/oidc/ca.pem
   {{- end }}

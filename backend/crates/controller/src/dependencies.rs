@@ -25,6 +25,11 @@
 //! [`crate::sharing`] says: the instance then gets its own tenant of it, and
 //! reads the tenant's outputs from its copy of the claim's binding Secret.
 //!
+//! A resolution that only reads, as `appbahn render` makes, finds what the
+//! controller's would without writing: it deletes no claim, makes none and
+//! copies no tenant's outputs, which it reads from the claim's binding
+//! Secret, where the copy comes from.
+//!
 //! A resource lists the resources that fill a slot with it in
 //! `status.usedBy`, and carries a finalizer while any does, so deleting it
 //! waits until none does; a resource being deleted uses nothing, and in a
@@ -35,17 +40,17 @@ use std::sync::Arc;
 
 use appbahn_api::{
     CLAIMS_FINALIZER, ClaimConsumer, Consumer, ContractRef, DependencyStatus, ResourceClaim,
-    ResourceRef, ResourceTemplate, is_ready,
+    ResourceRef, ResourceTemplate, ResourceTemplateSpec, is_ready,
 };
 use appbahn_template::names;
 use appbahn_template::refs::{self, Reference};
 use appbahn_template::slots::{self, Entry, Filled};
 use k8s_openapi::api::core::v1::{Namespace, Secret};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
-use kube::api::{ApiResource, DynamicObject, ListParams, Patch, PatchParams};
+use kube::api::{ApiResource, DynamicObject, ListParams};
 use kube::runtime::reflector::Store;
 use kube::{Api, Client, Error, ResourceExt};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::sharing::{self, Standing};
 
@@ -117,6 +122,56 @@ pub struct Resolution {
     /// The resources a claim was made on, as `(namespace, kind, name)`, to
     /// reconcile: a new claim sends them no event.
     pub claimed: Vec<(String, String, String)>,
+    /// What `deps` is built from.
+    pub given: Given,
+}
+
+/// What fills each of an instance's slots and what each of its reference
+/// parameters names, which `deps` is built from.
+#[derive(Clone, Debug, Default)]
+pub struct Given {
+    /// Each slot's entry, with its contract, such as `postgresql/v1`, and
+    /// what fills it.
+    pub slots: Vec<(Entry, String, Filled)>,
+    /// Each reference, and what it names.
+    pub refs: Vec<(Reference, Filled)>,
+}
+
+impl Given {
+    /// The value of `deps` for an instance of `spec`: nothing, for a
+    /// template without slots or reference parameters.
+    pub fn deps(&self, spec: &ResourceTemplateSpec) -> Value {
+        let parameters = spec.parameters.clone().unwrap_or(Value::Null);
+        let referenced = refs::contracts(&parameters);
+        if spec.requires.is_empty() && referenced.is_empty() {
+            return Value::Null;
+        }
+        let slots: Vec<(Entry, Filled)> = self
+            .slots
+            .iter()
+            .map(|(entry, _, filled)| (entry.clone(), filled.clone()))
+            .collect();
+        refs::with_refs(
+            slots::value(&spec.requires, &slots),
+            refs::value(&referenced, &self.refs),
+        )
+    }
+
+    /// The outputs each slot's entry and each reference gives, when its
+    /// binding Secret was read, with its contract.
+    pub fn outputs_mut(&mut self) -> impl Iterator<Item = (&str, &mut BTreeMap<String, String>)> {
+        let slots = self
+            .slots
+            .iter_mut()
+            .map(|(_, contract, filled)| (contract.as_str(), &mut filled.outputs));
+        let refs = self
+            .refs
+            .iter_mut()
+            .map(|(reference, filled)| (reference.contract.as_str(), &mut filled.outputs));
+        slots
+            .chain(refs)
+            .filter_map(|(contract, outputs)| Some((contract, outputs.as_mut()?)))
+    }
 }
 
 impl Resolution {
@@ -136,6 +191,8 @@ impl Resolution {
 pub struct Kinds<'a> {
     pub client: &'a Client,
     templates: Templates,
+    /// Whether a resolution only reads.
+    read_only: bool,
 }
 
 impl<'a> Kinds<'a> {
@@ -143,14 +200,28 @@ impl<'a> Kinds<'a> {
     pub fn new(client: &'a Client, templates: &Store<ResourceTemplate>) -> Kinds<'a> {
         Kinds {
             client,
-            templates: Templates::of(templates),
+            templates: Templates::accepted(templates.state()),
+            read_only: false,
+        }
+    }
+
+    /// The kinds of the accepted ones of `templates`, for a resolution that
+    /// only reads.
+    pub fn reading(client: &'a Client, templates: Vec<ResourceTemplate>) -> Kinds<'a> {
+        Kinds {
+            client,
+            templates: Templates::accepted(templates.into_iter().map(Arc::new).collect()),
+            read_only: true,
         }
     }
 
     /// The API resource of the kind `kind`, if an accepted template
     /// generates it.
     pub fn resource(&self, kind: &str) -> Option<ApiResource> {
-        self.templates.resource(kind)
+        self.templates
+            .generating(kind)
+            .first()
+            .map(|t| t.spec.crd.api_resource())
     }
 
     /// The resource of `namespace` that `reference` names: the one of its
@@ -234,12 +305,11 @@ impl<'a> Kinds<'a> {
 struct Templates(Vec<Arc<ResourceTemplate>>);
 
 impl Templates {
-    /// The accepted templates `store` holds now, by name.
-    fn of(store: &Store<ResourceTemplate>) -> Templates {
-        let mut accepted: Vec<_> = store
-            .state()
+    /// The accepted ones of `templates`, by name.
+    fn accepted(templates: Vec<Arc<ResourceTemplate>>) -> Templates {
+        let mut accepted: Vec<_> = templates
             .into_iter()
-            .filter(|t| crate::instances::accepted(t))
+            .filter(|t| crate::status::accepted(t))
             .collect();
         accepted.sort_by_key(|t| t.name_any());
         Templates(accepted)
@@ -263,13 +333,6 @@ impl Templates {
             .map(|t| t.spec.crd.kind.clone())
             .collect();
         kinds.into_iter().collect()
-    }
-
-    /// The API resource of the kind `kind`, if a template generates it.
-    fn resource(&self, kind: &str) -> Option<ApiResource> {
-        self.generating(kind)
-            .first()
-            .map(|t| t.spec.crd.api_resource())
     }
 
     /// The template that generates `kind` and provides `contract`, with the
@@ -395,30 +458,8 @@ pub async fn resolve(
             ),
         ));
     }
-    let uid = instance["metadata"]["uid"].as_str().unwrap_or_default();
-    let claimed: BTreeSet<(String, String)> = entries
-        .iter()
-        .filter_map(|e| {
-            Some((
-                e.elsewhere(namespace)?.to_owned(),
-                claim_name(namespace, name, e),
-            ))
-        })
-        .collect();
-    let listed = DependencyStatus::from_status(&instance["status"]);
-    // Claims are made only while the instance holds the finalizer, so it
-    // looks for those its status may not list only then.
-    let found = if holds(instance, CLAIMS_FINALIZER) {
-        sharing::claims_by(kinds.client, uid).await?
-    } else {
-        Vec::new()
-    };
-    for ((other, claim), copy) in stale(&listed, &found, &claimed) {
-        tracing::info!(%claim, namespace = %other, "deleting a claim no slot is filled with any more");
-        sharing::delete_claim(kinds.client, &other, &claim, false).await?;
-        if let Some(copy) = &copy {
-            sharing::delete_copy(kinds.client, namespace, copy, uid).await?;
-        }
+    if !kinds.read_only {
+        delete_stale(kinds, instance, &entries).await?;
     }
 
     let mut statuses = Vec::new();
@@ -467,7 +508,7 @@ pub async fn resolve(
                     }
                     secrets.extend(read);
                     statuses.push(status);
-                    filled.push((entry.clone(), given));
+                    filled.push((entry.clone(), full_contract.clone(), given));
                 }
                 Err(message) => {
                     return Ok(Resolution::refused(reason::INVALID_DEPENDENCY, message));
@@ -498,7 +539,7 @@ pub async fn resolve(
         });
         not_ready.extend(local.waiting);
         secrets.push((namespace.to_owned(), local.given.binding_secret.clone()));
-        filled.push((entry.clone(), local.given));
+        filled.push((entry.clone(), full_contract.clone(), local.given));
     }
     let mut given = Vec::new();
     for (reference, target) in references.iter().zip(targets) {
@@ -570,11 +611,12 @@ pub async fn resolve(
         why.extend(not_ready);
         ("False", reason::DEPENDENCY_NOT_READY, why.join("; "))
     };
+    let given = Given {
+        slots: filled,
+        refs: given,
+    };
     Ok(Resolution {
-        deps: refs::with_refs(
-            slots::value(requires, &filled),
-            refs::value(&referenced, &given),
-        ),
+        deps: given.deps(&template.spec),
         statuses: Some(statuses),
         blocked: waiting.map(|message| Blocked {
             reason: reason::WAITING_FOR_DEPENDENCIES,
@@ -584,6 +626,7 @@ pub async fn resolve(
         secrets,
         pending,
         claimed: made,
+        given,
     })
 }
 
@@ -664,6 +707,42 @@ async fn local(
         },
         waiting,
     }))
+}
+
+/// Deletes the claims of `instance`, as JSON, that none of its slots'
+/// `entries` is filled with any more, and their copies of the tenants'
+/// outputs.
+async fn delete_stale(kinds: &Kinds<'_>, instance: &Value, entries: &[Entry]) -> Result<(), Error> {
+    let namespace = instance["metadata"]["namespace"]
+        .as_str()
+        .unwrap_or_default();
+    let name = instance["metadata"]["name"].as_str().unwrap_or_default();
+    let uid = instance["metadata"]["uid"].as_str().unwrap_or_default();
+    let claimed: BTreeSet<(String, String)> = entries
+        .iter()
+        .filter_map(|e| {
+            Some((
+                e.elsewhere(namespace)?.to_owned(),
+                claim_name(namespace, name, e),
+            ))
+        })
+        .collect();
+    let listed = DependencyStatus::from_status(&instance["status"]);
+    // Claims are made only while the instance holds the finalizer, so it
+    // looks for those its status may not list only then.
+    let found = if holds(instance, CLAIMS_FINALIZER) {
+        sharing::claims_by(kinds.client, uid).await?
+    } else {
+        Vec::new()
+    };
+    for ((other, claim), copy) in stale(&listed, &found, &claimed) {
+        tracing::info!(%claim, namespace = %other, "deleting a claim no slot is filled with any more");
+        sharing::delete_claim(kinds.client, &other, &claim, false).await?;
+        if let Some(copy) = &copy {
+            sharing::delete_copy(kinds.client, namespace, copy, uid).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether the instance, as JSON, holds `finalizer`.
@@ -839,13 +918,15 @@ async fn tenant(
         Standing::Apply => {}
         Standing::Taken(why) => return Ok(Err(format!("{}: {why}", entry.place()))),
         standing @ (Standing::Replace | Standing::Going) => {
-            // A claim whose resource is gone has no tenant left to remove.
             let old = existing.map(|c| c.spec.resource).unwrap_or_default();
-            let gone = provider_gone(kinds, granted.namespace, &old).await?;
-            if standing == Standing::Replace {
-                tracing::info!(%claim, namespace = %granted.namespace, "deleting a claim whose slot refers to another resource now");
+            if !kinds.read_only {
+                // A claim whose resource is gone has no tenant left to remove.
+                let gone = provider_gone(kinds, granted.namespace, &old).await?;
+                if standing == Standing::Replace {
+                    tracing::info!(%claim, namespace = %granted.namespace, "deleting a claim whose slot refers to another resource now");
+                }
+                sharing::delete_claim(kinds.client, granted.namespace, &claim, gone).await?;
             }
-            sharing::delete_claim(kinds.client, granted.namespace, &claim, gone).await?;
             tenant.replacing = Some(old);
             return Ok(Ok(tenant));
         }
@@ -857,13 +938,19 @@ async fn tenant(
     else {
         return Ok(Ok(tenant));
     };
-    if let Err(why) =
-        sharing::apply_claim(kinds.client, &resource, &claim, (&consumer, uid)).await?
-    {
-        return Ok(Err(format!("{}: {why}", entry.place())));
-    }
-    tenant.created = existing.is_none();
-    let Some(found) = claims.get_opt(&claim).await? else {
+    let found = if kinds.read_only {
+        // The claim the controller would make has no tenant yet.
+        existing
+    } else {
+        if let Err(why) =
+            sharing::apply_claim(kinds.client, &resource, &claim, (&consumer, uid)).await?
+        {
+            return Ok(Err(format!("{}: {why}", entry.place())));
+        }
+        tenant.created = existing.is_none();
+        claims.get_opt(&claim).await?
+    };
+    let Some(found) = found else {
         return Ok(Ok(tenant));
     };
     tenant.read = found
@@ -876,15 +963,21 @@ async fn tenant(
     let Some(mut outputs) = sharing::tenant_outputs(kinds.client, &found).await? else {
         return Ok(Ok(tenant));
     };
-    if let Err(why) = sharing::copy(
-        kinds.client,
-        instance,
-        &copy,
-        granted.full_contract,
-        &outputs,
-    )
-    .await?
-    {
+    let copied = if kinds.read_only {
+        sharing::copy_refusal(kinds.client, instance, &copy)
+            .await?
+            .map_or(Ok(()), Err)
+    } else {
+        sharing::copy(
+            kinds.client,
+            instance,
+            &copy,
+            granted.full_contract,
+            &outputs,
+        )
+        .await?
+    };
+    if let Err(why) = copied {
         return Ok(Err(format!("{}: {why}", entry.place())));
     }
     outputs.remove("type");
@@ -1183,54 +1276,12 @@ pub async fn terminating(client: &Client, namespace: &str) -> Result<bool, Error
         .is_none_or(|n| n.metadata.deletion_timestamp.is_some()))
 }
 
-/// Adds each finalizer of `wanted` that is `true` to the object, and
-/// removes each that is `false`, in one write, unless it already has them
-/// as wanted.
-pub async fn set_finalizers<K>(
-    api: &Api<K>,
-    object: &K,
-    wanted: &[(&str, bool)],
-) -> Result<(), Error>
-where
-    K: kube::Resource + Clone + serde::de::DeserializeOwned + std::fmt::Debug,
-{
-    let current = object.finalizers();
-    let mut finalizers: Vec<String> = current
-        .iter()
-        .filter(|f| !wanted.iter().any(|(w, on)| !on && w == f))
-        .cloned()
-        .collect();
-    for (finalizer, on) in wanted {
-        if *on && !finalizers.iter().any(|f| f == finalizer) {
-            finalizers.push((*finalizer).to_owned());
-        }
-    }
-    if finalizers == current {
-        return Ok(());
-    }
-    let patch = json!({"metadata": {
-        "finalizers": finalizers,
-        "resourceVersion": object.resource_version(),
-    }});
-    match api
-        .patch(
-            &object.name_any(),
-            &PatchParams::default(),
-            &Patch::Merge(&patch),
-        )
-        .await
-    {
-        Ok(_) => Ok(()),
-        Err(Error::Api(s)) if s.code == 404 => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use k8s_openapi::jiff::Timestamp;
     use kube::runtime::{reflector, watcher};
+    use serde_json::json;
 
     /// An accepted template named `name` that generates `kind` and provides
     /// `provides`.
@@ -1259,7 +1310,7 @@ mod tests {
         for t in [template("refs", "Refs", &["toy/v1"]), gone.clone()] {
             writer.apply_watcher_event(&watcher::Event::Apply(t));
         }
-        let templates = Templates::of(&store);
+        let templates = Templates::accepted(store.state());
         // Another kind's template is deleted while the reference is
         // resolved: every kind it lists still has its provider.
         writer.apply_watcher_event(&watcher::Event::Delete(gone));
@@ -1275,7 +1326,10 @@ mod tests {
             );
         }
         // The next resolution no longer sees it.
-        assert_eq!(Templates::of(&store).providing("toy/v1"), ["Refs"]);
+        assert_eq!(
+            Templates::accepted(store.state()).providing("toy/v1"),
+            ["Refs"]
+        );
 
         // A kind that several templates generate is still refused.
         writer.apply_watcher_event(&watcher::Event::Apply(template(
@@ -1284,7 +1338,7 @@ mod tests {
             &["toy/v1"],
         )));
         assert_eq!(
-            Templates::of(&store)
+            Templates::accepted(store.state())
                 .provider("Refs", Some("toy/v1"), "the parameter")
                 .err(),
             Some(
@@ -1402,5 +1456,54 @@ mod tests {
             keeper_of(vec![user(10, "older", false)], user(20, "newer", false)),
             named("older")
         );
+    }
+
+    #[test]
+    fn deps_are_built_from_what_is_given_with_each_value_as_its_contract_names_it() {
+        let spec: ResourceTemplateSpec = serde_json::from_value(json!({
+            "crd": {"group": "templates.example.com", "kind": "Web", "plural": "webs", "version": "v1"},
+            "templateVersion": "1.0.0",
+            "requires": {"db": {"contract": "toy/v1"}},
+        }))
+        .expect("a template");
+        let outputs = |password: &str| {
+            Some(BTreeMap::from([
+                ("host".to_owned(), "db-server".to_owned()),
+                ("password".to_owned(), password.to_owned()),
+            ]))
+        };
+        let entry = Entry {
+            slot: "db".to_owned(),
+            entry: None,
+            kind: "Db".to_owned(),
+            name: "db".to_owned(),
+            namespace: Some("data".to_owned()),
+        };
+        let filled = Filled {
+            outputs: outputs("s3cret"),
+            binding_secret: "web-db-toy-tenant".to_owned(),
+        };
+        let mut given = Given {
+            slots: vec![(entry, "toy/v1".to_owned(), filled)],
+            refs: Vec::new(),
+        };
+        for (contract, outputs) in given.outputs_mut() {
+            assert_eq!(contract, "toy/v1");
+            outputs.insert("password".to_owned(), "<masked>".to_owned());
+        }
+        assert_eq!(
+            given.deps(&spec),
+            json!({
+                "db": {"bindingSecret": "web-db-toy-tenant",
+                       "outputs": {"host": "db-server", "password": "<masked>"}},
+                "@refs": {},
+            })
+        );
+        let bare: ResourceTemplateSpec = serde_json::from_value(json!({
+            "crd": {"group": "templates.example.com", "kind": "Web", "plural": "webs", "version": "v1"},
+            "templateVersion": "1.0.0",
+        }))
+        .expect("a template");
+        assert_eq!(Given::default().deps(&bare), Value::Null);
     }
 }

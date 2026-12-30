@@ -25,7 +25,7 @@ use k8s_openapi::api::rbac::v1::ClusterRole;
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
 use k8s_openapi::jiff::Timestamp;
-use kube::api::{Patch, PatchParams, PostParams};
+use kube::api::{Patch, PatchParams};
 use kube::runtime::controller::{Action, Error as RunError};
 use kube::runtime::reflector::{self, ObjectRef, Store};
 use kube::runtime::{Controller, WatchStreamExt, watcher};
@@ -260,7 +260,16 @@ async fn reconcile(template: Arc<ResourceTemplate>, ctx: Arc<Context>) -> Result
                 Some(rejection) => Err(rejection),
                 None => match compatible(&template, existing.as_ref(), &checked.parameters) {
                     Some(rejection) => Err(rejection),
-                    None => generate(&name, &template, &checked.parameters, &ctx.client).await?,
+                    None => {
+                        generate(
+                            &name,
+                            &template,
+                            &checked.parameters,
+                            existing.as_ref(),
+                            &ctx.client,
+                        )
+                        .await?
+                    }
                 },
             }
         }
@@ -385,20 +394,49 @@ fn compatible(
     compat::breaking(&previous["parameters"], parameters, "parameters").and_then(breaking)
 }
 
-/// Applies the CRD and roles of a checked template. An API server refusal
-/// is the template's fault and becomes its rejection; anything else is
-/// retried.
+/// Applies the CRD and roles of a checked template, at once, and the CRD
+/// only when `existing`, the live one, is not as generated. An API server
+/// refusal is the template's fault and becomes its rejection; anything else
+/// is retried.
 async fn generate(
     name: &str,
     template: &ResourceTemplate,
     parameters: &serde_json::Value,
+    existing: Option<&CustomResourceDefinition>,
     client: &Client,
 ) -> Result<Result<(), Rejection>, Error> {
     let params = PatchParams::apply(FIELD_MANAGER).force();
-    let crd = crd::generated(name, &template.spec, parameters);
-    let crds = Api::<CustomResourceDefinition>::all(client.clone());
     let roles = Api::<ClusterRole>::all(client.clone());
-    let refused = |e: kube::Error| match e {
+    let applied =
+        futures::future::join_all(rbac::for_kind(name, &template.spec.crd).into_iter().map(
+            |role| {
+                let (roles, params) = (&roles, &params);
+                async move {
+                    roles
+                        .patch(&role.name_any(), params, &Patch::Apply(&role))
+                        .await
+                }
+            },
+        ));
+    let (crd, applied) = futures::join!(
+        generate_crd(name, template, parameters, existing, client),
+        applied
+    );
+    if let Err(rejection) = crd? {
+        return Ok(Err(rejection));
+    }
+    for role in applied {
+        if let Err(e) = role {
+            return refused(e);
+        }
+    }
+    Ok(Ok(()))
+}
+
+/// The rejection for an API server's refusal of what a template generates,
+/// or the error to retry.
+fn refused(e: kube::Error) -> Result<Result<(), Rejection>, Error> {
+    match e {
         kube::Error::Api(status) if (400..500).contains(&status.code) => Ok(Err(Rejection::new(
             reason::CRD_REJECTED,
             format!(
@@ -407,7 +445,24 @@ async fn generate(
             ),
         ))),
         other => Err(other),
-    };
+    }
+}
+
+/// Applies the CRD of a checked template, unless `existing` is as
+/// generated.
+async fn generate_crd(
+    name: &str,
+    template: &ResourceTemplate,
+    parameters: &serde_json::Value,
+    existing: Option<&CustomResourceDefinition>,
+    client: &Client,
+) -> Result<Result<(), Rejection>, Error> {
+    let crd = crd::generated(name, &template.spec, parameters);
+    if existing.is_some_and(|live| crd::as_generated(live, &crd)) {
+        return Ok(Ok(()));
+    }
+    let params = PatchParams::apply(FIELD_MANAGER).force();
+    let crds = Api::<CustomResourceDefinition>::all(client.clone());
     let crd_name = template.spec.crd.crd_name();
     let live = match crds.patch(&crd_name, &params, &Patch::Apply(&crd)).await {
         Ok(live) => live,
@@ -424,17 +479,8 @@ async fn generate(
         labels.extend(crd.metadata.labels.clone().unwrap_or_default());
         let annotations = replacement.metadata.annotations.get_or_insert_default();
         annotations.extend(crd.metadata.annotations.clone().unwrap_or_default());
-        let post = PostParams {
-            field_manager: Some(FIELD_MANAGER.to_owned()),
-            ..PostParams::default()
-        };
-        crds.replace(&crd_name, &post, &replacement).await?;
-    }
-    for role in rbac::for_kind(name, &template.spec.crd) {
-        let role_name = role.name_any();
-        if let Err(e) = roles.patch(&role_name, &params, &Patch::Apply(&role)).await {
-            return refused(e);
-        }
+        crds.replace(&crd_name, &crate::created_as_manager(), &replacement)
+            .await?;
     }
     Ok(Ok(()))
 }

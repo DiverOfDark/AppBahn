@@ -5,7 +5,7 @@
 // screens carry it with `withNamespace`.
 
 /** The namespace when the person chose none. */
-export const DEFAULT_NAMESPACE = "default";
+const DEFAULT_NAMESPACE = "default";
 
 const KEY = "appbahn-namespace";
 
@@ -22,11 +22,6 @@ const current = $state({ name: stored() });
 /** The last namespace the person chose or viewed, `default` before any. */
 export function currentNamespace(): string {
   return current.name || DEFAULT_NAMESPACE;
-}
-
-/** Whether the person has chosen or viewed a namespace in this browser. */
-export function namespaceKnown(): boolean {
-  return current.name !== "";
 }
 
 /** Records `namespace` as the one the person works in; an empty name is

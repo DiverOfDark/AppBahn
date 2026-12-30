@@ -166,6 +166,31 @@ components:
     backgroundColor: "{colors.bg-surface}"
     rounded: "{rounded.radius-card}"
     padding: "48px 24px"
+  canvas-node:
+    backgroundColor: "{colors.bg-surface}"
+    textColor: "{colors.text-primary}"
+    rounded: "{rounded.radius-card}"
+    padding: "8px"
+    width: "248px"
+    height: "80px"
+  canvas-handle:
+    backgroundColor: "{colors.bg-raised}"
+    textColor: "{colors.text-primary}"
+    typography: "{typography.mono}"
+    rounded: "{rounded.radius-input}"
+    padding: "0 8px"
+    height: "20px"
+  canvas-edge:
+    textColor: "{colors.border-control}"
+  canvas-edge-pending:
+    textColor: "{colors.accent-text}"
+  canvas-edge-struck:
+    textColor: "{colors.text-tertiary}"
+  canvas-tree-row:
+    backgroundColor: "{colors.bg-surface}"
+    typography: "{typography.mono}"
+    padding: "0 8px"
+    height: "32px"
 ---
 
 # Design System: AppBahn
@@ -262,12 +287,12 @@ All three are self-hosted; a page requests no font from another host.
 
 ## Layout
 
-- **Shell:** a sticky 48px top bar over one main column, separated by a 1px `border` line. No sidebar. On the left, the logo (which opens the project page), a slash in `border-strong`, and the project switcher on every page, then "Platform" on the platform's pages; on the right, Search, the Platform link (only for those who may create templates), the theme switch, the user's name and Sign out. Main is at most 1440px wide, centred, with 32px (`space-4`) padding, and the bar's content is held to the same width and padding, so its edges line up with the page's.
+- **Shell:** a sticky 48px top bar over one main column, separated by a 1px `border` line. No sidebar. On the left, the logo (which opens the project page), a slash in `border-strong`, and the project switcher on every page, then "Platform" on the platform's pages; on the right, Search, the Platform link (only for those who may create templates), the theme switch, the user's name and Sign out. Main is at most 1440px wide, centred, with 32px (`space-4`) padding, and the bar's content is held to the same width and padding, so its edges line up with the page's; on the project page both run edge to edge.
 - **Grid:** a strict 8px grid (`space-1` 8px, `space-2` 16px, `space-3` 24px, `space-4` 32px, `space-6` 48px, `space-8` 64px). No 12px, no 20px. Controls (buttons, icon buttons, inputs, selects) share one height, 32px (`space-4`), with horizontal padding only, so they line up in any row; a key stacked over its label has no gap, the line height spaces it.
 - **Rhythm:** a page head (title and one secondary line) then `space-3` before content; sections end with `space-4`.
 - **Density:** lists, the catalog and the instance overview use 16px cell padding and breathe. Logs, the resource tree, events and YAML are dense: mono at 13px, tight line height, inside a bordered `bg-surface` block that scrolls on its own (logs fill the screen below the controls, at least 20rem).
 - **Scrollbars:** thin, in `border-strong` on a transparent track, set once in `base.css` for every element; never the platform's grey bars with arrows.
-- **Project page:** apps and resources in a main column, the activity in an 18rem column beside it with a 1px `border` rule between, one column below 960px.
+- **Project page:** the canvas fills the window below the top bar, edge to edge, under a 48px toolbar with a 1px `border` rule; a 32px footer below it holds the canvas's messages and Svelte Flow's credit. Details open in a sidebar docked at the canvas's right, as tall as the canvas: `bg-surface`, a 1px `border-strong` left edge, no shadow, 560px wide at first and resizable from 480px to half the window by its edge, which shows a 1px Amber Ink line on hover; the canvas narrows beside it. Below 640px it is a sheet over the whole screen. It holds a node's view, an object of its tree, an instance's form, an edge's env mapping, or Activity.
 - **Instance page:** Overview in two columns, the main one and a 22rem one for what it uses and what uses it; one column below 1100px.
 - **Create:** the form in one column in a panel at the right of the screen, up to 720px wide, with the YAML preview folded under it; the panel's head and its actions stick to its top and bottom while the form scrolls.
 - **Facts:** key/value summaries use an auto-fit grid of columns at least 10em wide.
@@ -287,7 +312,7 @@ Flat by doctrine. Depth comes from four tonal layers (`bg-base`, `bg-surface`, `
 
 - **Radii:** 2px (`radius-input`) for inputs, chips, badges and key caps; 4px (`radius-card`, `radius-btn`) for panels, dialogs and buttons. The mark takes 2px. Nothing above 4px, nothing pill-shaped; the status dot is an 8px square with 4px corners.
 - **Lines:** 1px borders everywhere; 2px for a marker, never down one side of a box: "you are here" in Amber Ink is the active tab's underline and a focused field's bottom rule; a selected row or option is a `bg-raised` tint; a warning keeps its Caution Amber left rule; 1.5px for icon strokes and the hollow `STOPPED` ring.
-- **Dashed:** only the 1px dashed `border-strong` outline of the empty state, which reads as "nothing placed here yet".
+- **Dashed:** the 1px dashed `border-strong` outline of the empty state, which reads as "nothing placed here yet"; on the canvas, what is not yet or not here: a granted node and its edge, a pending edge, its label and tag, a node in its move mode, and the line a dragged slot draws.
 
 ## Components
 
@@ -331,11 +356,37 @@ Full-width, collapsed borders. Headers are labels (12px uppercase `text-tertiary
 
 ### Project page
 
-Apps first, each a `bg-surface` card with a 1px `border`: a 40px icon tile, the name (body 600, 18px) and its status, the address as an Amber Ink link, then a 13px line of facts separated by `text-tertiary` dots (template title, columns, short outputs, "created … ago", and the template version in `text-tertiary`); under a `border` rule, "Uses" and a grid of the resources it uses, each a bordered `bg-base` tile at least 17rem wide with its icon, its name on one line (cut with an ellipsis, whole in its tooltip), template title and status. Then the resources no app uses, one bordered row each. Ages read as people say them: "12m ago", "1h 42m ago", "3d ago". Section titles are body 600 at 13px in `text-secondary` with a `text-tertiary` count. Activity is a list of 8px status dots, each with the instance's name in 600, what changed, and a 12px line of template and time.
+The toolbar: the project's name (Geist 600, 18px), the environment and namespace in 13px `text-secondary`, the counts ("1 app · 4 resources"), and the "not ready" count as a 32px secondary-style button with the locate icon; on the right, Activity, Overview, Tidy layout and Legend as ghost buttons (`bg-raised` while open or pressed), Compare, "?" (a ghost icon link to the canvas's guide on appbahn.cloud, in a new tab) and New. Legend opens a popover under it, `bg-overlay`, `border-strong`, `shadow-float`, 384px wide, each row a mark drawn as the map draws it (a dashed node, a slot's handle, `+ uses`, a pending edge, a struck edge, each status) beside a 14px sentence. Below 640px the buttons keep their icons and the counts give way to the "not ready" button.
+
+Activity, in the sidebar, is a list of 8px status dots (`STOPPED` a hollow ring), each with the instance's name in 600, what changed, cut to two lines with a 12px Amber Ink "More" after it, and a 12px line of template and time; ages read as people say them: "12m ago", "1h 42m ago", "3d ago".
+
+### Project canvas
+
+The canvas is a signal box's track diagram: dark bench, thin neutral track, and a lamp only where something is selected, moving, waiting or broken.
+
+- **Map:** always at 100%, in a box that scrolls natively with the thin scrollbars of every scroll box, on `bg-base`; the map starts 64px from the top left.
+- **Grid:** 2px `border-strong` dots on 16px steps over the nodes and two steps more, and no further, so the map's edge shows. Every node stands on it.
+- **Node:** 248 × 80, `bg-surface`, a 1px `border-strong` edge, 4px corners, 8px padding; a 32px icon tile (as in rows), then three lines spaced by their line height: the name (an app's in Inter 600, a resource's in 500) and its status; its template's title, version and columns in 12px `text-secondary`, separated by `·` in `text-tertiary`, one line cut with one ellipsis where the node ends; and its address in 12px weight 500, cut with an ellipsis, or why it is not ready, a few words in 12px `text-secondary` at weight 300. Under the pointer or with the focus inside, its edge is `border-control`, never amber; the focus ring is the 2px ring of every control. A granted node is `bg-base` with a dashed `border-control` edge. One whose reason is a failure is `ERROR` with a Stop Red edge. Wire and Move are 32px icon buttons 8px inside its bottom right corner; Move shows on hover, on the focus and in the move mode, and the lines keep 40px clear of them.
+- **Selection:** the selected node's edge is 1px Amber Ink. In its move mode a node's edge is dashed Amber Ink, with a 20px `bg-raised` line 8px above it saying how to move it.
+- **Handle:** a slot's handle stands just outside the node's right edge: 20px tall, 8px padding, `bg-raised`, a 1px `border-control` edge, 2px corners, the slot in mono 12px weight 500 (`+ uses` for the slot `*`). It turns Amber Ink under the pointer and while dragged; one the person may not fill has a `border-strong` edge.
+- **Edge:** track, 1px `border-control`, straight runs and 4px corners, leaving its handle to the right and entering the side of what it uses that faces the handle (its left, else its top or bottom), with a 16px lead at each end and a closed arrowhead; under the pointer, `text-secondary`. An edge to a granted node is dashed 6 4. The handle names the slot, so an edge has no label, except an entry of the slot `*`: a mono 12px label, 8px padding, `bg-raised`, a 1px `border-strong` edge, 2px corners.
+- **Pending edge:** a slot a change fills is a dashed (6 4) Amber Ink edge with its own Amber Ink arrowhead and a dashed Amber Ink label `pending` in Inter; a node with changes waiting has a 20px tag on its top edge, `bg-surface` with a 1px dashed Amber Ink border and "1 pending" in 12px Amber Ink.
+- **Struck edge:** a slot a change empties keeps its edge in `text-tertiary`, its label struck through in `text-secondary`.
+- **Wiring:** the line a dragged slot draws is the same track, dashed Amber Ink, 1px. A node that takes the slot turns its edge Amber Ink on `bg-raised`; one that refuses it keeps its opacity, with a `border` edge and its text and icon in `text-tertiary`, still at 4.5:1.
+- **Guides:** while a node is dragged, or in its move mode, a 1px Amber Ink line runs along each edge or centre line it shares with another node, one grid step past them.
+- **Tree:** the selected node's tree unfolds 32px right of its slots: a `bg-surface` box with a 1px `border-strong` edge and 4px corners, 320px wide. Each row is 32px tall, indented 16px a level: a 16px Lucide kind icon in `text-secondary`, the name in mono 13px and the status; a fold row ("Pod ×3", Inter 500) has a chevron; the selected row is `bg-raised`, its name in Amber Ink. Owner lines are 1px `text-tertiary` elbows, never the edges' colour. The nodes to its right slide over by a 320ms ease-out and back, and jump under reduced motion.
+- **Sidebar:** docked at the canvas's right, as tall as it: `bg-surface`, a 1px `border-strong` left edge, no shadow, 560px at first, 480px to half the window by its 9px splitter, which shows a 1px Amber Ink line on hover; below 640px a sheet over the screen. A node's view lists what it uses, each with a quiet 12px "Env mapping" link in `text-secondary`.
+- **Minimap:** while the map is larger than the view, at most 192 × 128, 16px inside the bottom right corner: `bg-surface`, 1px `border-strong`, 4px corners, each node a square in its status colour (`STOPPED` a hollow ring), the view outlined in 1px Amber Ink.
+- **Badges:** a node not ready outside the view has a badge 8px inside that edge: 192 × 32, `bg-surface`, 1px `border-strong`, 4px corners, an arrow pointing to it, its name in 500 and its status.
+- **Hint:** until dismissed, 16px inside the view's top right corner on a canvas with a slot the person may fill: `bg-surface`, 1px `border-strong`, 4px corners, the cable icon, "Drag a slot onto what it should use" in 13px and a Dismiss icon button.
+- **Overview:** the whole map scaled to fit, with a zoom-in cursor; nothing in it moves or wires.
+- **Footer:** 32px under the canvas, a 1px `border` rule: the canvas's messages, Undo (a ghost button with the undo icon) while there is a move to undo, and Svelte Flow's credit in 12px `text-secondary`.
+- **Lamp:** New is the page's primary button; while changes wait, the pending changes' Review takes the one amber fill and New turns secondary. The bar's dot is Queue Blue, Stop Red once a change failed.
+- **Screen readers:** each node's link is described by why it is not ready and what it uses and what uses it ("uses orders-db as db; used by admin"), in visually hidden text; edges stay out of the Tab order, reached from the node's view.
 
 ### Icon tiles
 
-A template's instances show its icon from a fixed set (app, cron, database, cache, queue, stream, bucket, volume, secret, generic), a Lucide line icon in a `bg-raised` square with 4px corners: 32px in rows, 40px in card and page heads.
+A template's instances show its icon from a fixed set (app, cron, database, cache, queue, stream, bucket, volume, secret, generic), a Lucide line icon in a `bg-raised` square with 4px corners: 32px in rows and on the canvas's nodes, which are as dense as rows, 40px in card and page heads.
 
 ### New
 
@@ -347,7 +398,7 @@ The Create and Edit form opens in a modal panel at the right, full height, up to
 
 ### Instance page
 
-The page answers the developer's question first: the head (icon tile, name, status, the address as an Amber Ink link, then a line of template title, columns and age, with Open, Edit and More actions), then the template's notes (an info icon and the message, `text-secondary`) and the conditions that need attention (their status and message), each a bordered `bg-surface` row, then Outputs (each by its label, or by its key without one; Reveal and Copy beside each value; an empty value reads `–` and has no Copy; a value longer than 60 characters shows on one line with an ellipsis and all of it in its tooltip; Copy is announced), then Running, one line of a status and the ready pods with a quiet "Details" link, then what it shares, with what it uses and what uses it in the side column. Sections are bordered `bg-surface` panels with 16px titles in the body font. The Kubernetes tab holds the CRD, template, generation and binding Secret, then the workload cards, the tree of objects, the volumes and the conditions, each in its panel. Activity holds a list of changes, each an 8px status dot, what changed and when, above the table of Kubernetes events. Conditions are a dense table (Type, Status, Reason, Message, Since); the ones that need attention come first with their status, and the healthy ones fold under a `<details>` such as "4 conditions OK". A message longer than 160 characters folds to its first line, and template expressions in it are set in mono. The instance's state is a polite live region, so its change to `READY` is announced. Logs follow new lines only while the view is at the bottom; scrolled up, a ghost "Jump to newest" button brings it back.
+The page answers the developer's question first: the head (icon tile, name, status, why it is not ready, its few words in 500 and the rest in `text-secondary`, the address as an Amber Ink link, then a line of template title, columns and age, with Open, Edit and More actions), then the template's notes (an info icon and the message, `text-secondary`) and the conditions that need attention (their status and message), each a bordered `bg-surface` row, then Outputs (each by its label, or by its key without one; Reveal and Copy beside each value; an empty value reads `–` and has no Copy; a value longer than 60 characters shows on one line with an ellipsis and all of it in its tooltip; Copy is announced), then Running, one line of a status and the ready pods with a quiet "Details" link, then what it shares, with what it uses and what uses it in the side column. Sections are bordered `bg-surface` panels with 16px titles in the body font. The Kubernetes tab holds the CRD, template, generation and binding Secret, then the workload cards, the tree of objects, the volumes and the conditions, each in its panel. Activity holds a list of changes, each an 8px status dot, what changed and when, above the table of Kubernetes events. Conditions are a dense table (Type, Status, Reason, Message, Since); the ones that need attention come first with their status, and the healthy ones fold under a `<details>` such as "4 conditions OK". A message longer than 160 characters folds to its first line; one that holds a template's expression folds whole under "The template's expression" and opens in mono. No other screen shows a template's expression. The instance's state is a polite live region, so its change to `READY` is announced. Logs follow new lines only while the view is at the bottom; scrolled up, a ghost "Jump to newest" button brings it back.
 
 ### Command palette (signature)
 

@@ -13,9 +13,10 @@ use appbahn_api::{BUILT_IN_COLUMNS, Layout, ResourceTemplateSpec, UiColumn, Widg
 use appbahn_cel::{Env, Type};
 use serde_json::Value;
 
-use crate::check::{Rejection, one_expression, program, reason};
+use crate::expr::{one_expression, program};
 use crate::parameters::SECRET_KEYWORD;
 use crate::path::{Step, at};
+use crate::rejection::{Rejection, reason};
 
 /// Checks `ui`: a wizard has groups; each group has a title and shows
 /// top-level parameters, each in one group at most; each widget is for a

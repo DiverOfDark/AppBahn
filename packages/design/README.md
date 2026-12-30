@@ -7,7 +7,7 @@ AppBahn's design language in one package: Bauhaus engineering, functional and pr
 - `src/base.css`: the app's element and type rules. The site keeps Starlight's and maps the tokens onto Starlight's variables instead.
 - `src/assets/`: the mark (`favicon-192.png` doubles as the header mark) and the favicon set. Never recolour the mark.
 - `src/theme.ts`: the dark/light switch the app and the site share.
-- `src/*.svelte`: primitives, added when a screen needs one: `Button`, `IconButton`, `Logo`, `EmptyState`, `Status`.
+- `src/*.svelte`: primitives, added when a screen needs one: `Button`, `IconButton`, `Glyph` (a Lucide icon drawn from markup made once, for screens that draw many), `Logo`, `EmptyState`, `Status`.
 
 ## Rules in short
 

@@ -5,7 +5,7 @@
 //! outputs as its template's hints show them, and the values of its
 //! template's list columns.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use appbahn_api::{
@@ -18,25 +18,10 @@ use serde::Serialize;
 use serde_json::Value;
 use utoipa::ToSchema;
 
-use crate::access::Question;
-use crate::changes::Action;
+use crate::access::{Action, Question};
+use crate::status::{Condition, Dependency, State};
 use crate::volumes::{self, Volume};
 use crate::workloads::{self, Around, Found, Node, Tree, Workload};
-
-/// What the instance list shows.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct Instances {
-    pub namespace: String,
-    /// The namespaces the picker offers: every namespace, when the person
-    /// may list them, else none.
-    pub namespaces: Vec<String>,
-    pub instances: Vec<Instance>,
-    /// The permissions the person lacks to see some kinds here, such as
-    /// `list stores.templates.example.com in shop`.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub denied: Vec<String>,
-}
 
 /// One instance.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
@@ -121,6 +106,9 @@ pub struct Instance {
     /// Whether the person may delete it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delete: Option<Action>,
+    /// Why it is not ready, in words; null when it is.
+    #[schema(required)]
+    pub why: Option<crate::why::Why>,
 }
 
 /// An instance that uses another.
@@ -220,32 +208,6 @@ fn cells(spec: &Value, ui: Option<&Ui>) -> Vec<Cell> {
         .collect()
 }
 
-/// A resource an instance uses: what fills one of its slots, or one entry
-/// of a list slot.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct Dependency {
-    /// The slot.
-    pub slot: String,
-    /// The entry's name, in a list slot.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub entry: Option<String>,
-    pub kind: String,
-    pub name: String,
-    /// Its namespace, for a resource another namespace grants.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub namespace: Option<String>,
-    /// Its kind's CRD name, `<plural>.<group>`, when a template generates
-    /// the kind.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub crd: Option<String>,
-    /// Whether it is ready, and for a granted resource, the instance's
-    /// tenant of it too.
-    pub ready: bool,
-    /// Whether the person may read it, so its own view opens.
-    pub readable: bool,
-}
-
 /// A `ResourceGrant` that lets other namespaces use an instance.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -298,6 +260,11 @@ pub trait Related {
     /// The objects in `namespace` the walk down an instance's owner
     /// references may reach.
     fn nodes(&self, namespace: &str) -> Vec<Node>;
+    /// The reclaim policy of the PersistentVolume `volume`, such as
+    /// `Retain`, when the cluster holds it.
+    fn reclaim_policy(&self, _volume: &str) -> Option<String> {
+        None
+    }
     /// cert-manager's Certificates in `namespace`; none when cert-manager
     /// is not installed.
     fn certificates(&self, namespace: &str) -> Option<Vec<Arc<DynamicObject>>>;
@@ -320,36 +287,6 @@ pub struct Reveal {
     pub allowed: bool,
     /// The permission it takes, such as `get secrets/shop-db-toy-binding in shop`.
     pub permission: String,
-}
-
-/// A condition of an instance's status.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct Condition {
-    #[serde(rename = "type")]
-    pub type_: String,
-    pub status: String,
-    pub reason: String,
-    pub message: String,
-    pub last_transition_time: String,
-}
-
-/// Where an instance is, from its conditions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-#[schema(as = InstanceState)]
-pub enum State {
-    /// `Ready` is true.
-    Ready,
-    /// Its objects are applied; `Ready` does not hold yet.
-    Rendered,
-    /// A manifest waits for a value that does not exist yet, or a CRD its
-    /// template requires is not installed.
-    Waiting,
-    /// Rendering or applying failed.
-    Failed,
-    /// The controller has not reported on its current generation yet.
-    Pending,
 }
 
 /// One generated kind the cache follows, and its instances.
@@ -395,15 +332,16 @@ fn has_certificates(objects: &[RenderedObject], found: &[Found<'_>]) -> bool {
 }
 
 /// The questions that decide which workloads of the instances of `kinds`
-/// in `namespace` a person sees: listing each kind of workload they
-/// rendered or own, and, when cert-manager is installed, `Certificate`s.
+/// in `namespace` a person sees, of which `tree` holds the objects: listing
+/// each kind of workload they rendered or own, and, when cert-manager is
+/// installed, `Certificate`s. Pass [`list`] the same `tree`, so an object
+/// that arrives while they are answered cannot show unasked.
 pub fn workload_questions(
     namespace: &str,
     kinds: &[Kind<'_>],
-    related: &impl Related,
+    tree: &Tree,
     certificates: bool,
 ) -> Vec<Question> {
-    let tree = Tree::new(related.nodes(namespace));
     let mut questions = Vec::new();
     let mut ask = |q: Question| {
         if !questions.contains(&q) {
@@ -416,12 +354,19 @@ pub fn workload_questions(
                 continue;
             }
             let objects = RenderedObject::from_status(&i.data["status"]);
-            let found = workloads::walk(&objects, &tree);
+            let found = workloads::walk(&objects, tree);
             for f in &found {
                 ask(f.shape().question(namespace));
             }
+            if !workloads::pods(&objects, tree).is_empty() {
+                ask(workloads::pod_question(namespace));
+            }
             if certificates && has_certificates(&objects, &found) {
                 ask(workloads::certificate_question(namespace));
+            }
+            // Why a StatefulSet cannot create its pods is in the events.
+            if found.iter().any(|f| f.shape().kind == "StatefulSet") {
+                ask(crate::panel::events_question(namespace));
             }
         }
     }
@@ -430,22 +375,25 @@ pub fn workload_questions(
 
 /// The instances of `kinds` in `namespace`, read against `related`, sorted
 /// by kind name, then CRD, then name, so each kind's instances are adjacent
-/// even when two groups have a kind of one name; their workloads leave out
-/// what the permissions in `denied` would show.
+/// even when two groups have a kind of one name. Their workloads, pods and
+/// volumes are those of `tree`, as far as a person sees them who answered
+/// the [`workload_questions`] of the same `tree` with `answers`, each
+/// permission to whether they have it. A permission they were not asked
+/// about counts as one they lack, without naming it.
 pub fn list<'a>(
     namespace: &str,
     kinds: impl IntoIterator<Item = Kind<'a>>,
     related: &impl Related,
-    denied: &BTreeSet<String>,
+    tree: &Tree,
+    answers: &BTreeMap<String, bool>,
 ) -> Vec<Instance> {
-    let tree = Tree::new(related.nodes(namespace));
     let mut out: Vec<Instance> = kinds
         .into_iter()
         .flat_map(|kind| {
             kind.instances
                 .iter()
                 .filter(|i| i.namespace().as_deref() == Some(namespace))
-                .map(|i| instance(&kind, i, related, &tree, denied))
+                .map(|i| instance(&kind, i, related, tree, answers))
                 .collect::<Vec<_>>()
         })
         .collect();
@@ -546,39 +494,60 @@ fn claims(namespace: &str, kind: &str, name: &str, related: &impl Related) -> Ve
         .collect()
 }
 
+/// Whether the person answered yes to `question`: one they were not asked
+/// counts as one they lack.
+fn granted(answers: &BTreeMap<String, bool>, question: &Question) -> bool {
+    answers.get(&question.permission()) == Some(&true)
+}
+
+/// Whether the person answered no to `question`, so its permission is one
+/// to name as lacking; one they were not asked is lacking without a name.
+fn refused(answers: &BTreeMap<String, bool>, question: &Question) -> bool {
+    answers.get(&question.permission()) == Some(&false)
+}
+
 /// The workloads among `found`, what the walk from `objects`, the
-/// instance's, found, but its claims, of the kinds the person may list, and
-/// the permissions they lack for the others.
+/// instance's, found, but its claims, of the kinds the person answered yes
+/// to listing, and the permissions they answered no to for the others.
 fn workloads(
     namespace: &str,
     objects: &[RenderedObject],
     found: &[Found<'_>],
     related: &impl Related,
-    denied: &BTreeSet<String>,
+    answers: &BTreeMap<String, bool>,
 ) -> (Vec<Workload>, Vec<String>) {
     let mut lacking: Vec<String> = Vec::new();
     let ingresses: Vec<&str> = found.iter().filter_map(Found::ingress).collect();
     let certificates = related.certificates(namespace).and_then(|all| {
-        let permission = workloads::certificate_question(namespace).permission();
-        if !denied.contains(&permission) {
+        let question = workloads::certificate_question(namespace);
+        if granted(answers, &question) {
             return Some(workloads::certificates_of(all, objects, &ingresses));
         }
-        if has_certificates(objects, found) {
-            lacking.push(permission);
+        if refused(answers, &question) && has_certificates(objects, found) {
+            lacking.push(question.permission());
         }
         None
     });
-    let around = Around { certificates };
+    let refused_pods = if granted(answers, &crate::panel::events_question(namespace)) {
+        workloads::refused_pods(&related.events(namespace))
+    } else {
+        BTreeMap::new()
+    };
+    let around = Around {
+        certificates,
+        refused_pods,
+    };
     let mut shown = Vec::new();
     for f in found.iter().filter(|f| f.claim().is_none()) {
-        let permission = f.shape().question(namespace).permission();
-        if denied.contains(&permission) {
+        let question = f.shape().question(namespace);
+        if granted(answers, &question) {
+            shown.push(f.read(&around));
+        } else if refused(answers, &question) {
+            let permission = question.permission();
             if !lacking.contains(&permission) {
                 lacking.push(permission);
             }
-            continue;
         }
-        shown.push(f.read(&around));
     }
     (shown, lacking)
 }
@@ -590,15 +559,24 @@ fn volumes(
     namespace: &str,
     status: &Value,
     found: &[Found<'_>],
-    denied: &BTreeSet<String>,
+    related: &impl Related,
+    answers: &BTreeMap<String, bool>,
 ) -> (Vec<Volume>, Option<String>) {
-    let permission = workloads::claim_question(namespace).permission();
-    let live = !denied.contains(&permission);
-    let lacking = (!live && found.iter().any(|f| f.claim().is_some())).then_some(permission);
-    (
-        volumes::of(VolumeStatus::from_status(status), found, live),
-        lacking,
-    )
+    let question = workloads::claim_question(namespace);
+    let live = granted(answers, &question);
+    let lacking = (refused(answers, &question) && found.iter().any(|f| f.claim().is_some()))
+        .then(|| question.permission());
+    let mut volumes = volumes::of(VolumeStatus::from_status(status), found, live);
+    if live {
+        for volume in &mut volumes {
+            volume.retained = volume
+                .volume
+                .as_deref()
+                .and_then(|v| related.reclaim_policy(v))
+                .map(|p| p == "Retain");
+        }
+    }
+    (volumes, lacking)
 }
 
 /// Where an instance is, from its conditions and whether the controller
@@ -609,20 +587,18 @@ pub fn state(object: &DynamicObject) -> State {
     if observed.is_none() || observed < object.metadata.generation {
         return State::Pending;
     }
-    let find = |t: &str| {
-        status["conditions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|c| c["type"] == t)
-    };
+    let find = |t: &str| crate::workloads::condition(&object.data, t);
     let field = |c: &Value, f: &str| c[f].as_str().unwrap_or_default().to_owned();
     match (find(RENDERED), find(READY)) {
         (_, Some(r)) if r["status"] == "True" => State::Ready,
         (Some(r), _) if r["status"] == "True" => State::Rendered,
         (Some(r), _)
-            if field(r, "reason") == "WaitingForValue"
-                || field(r, "reason") == "RequirementsNotMet" =>
+            if [
+                "WaitingForValue",
+                "RequirementsNotMet",
+                "WaitingForDependencies",
+            ]
+            .contains(&field(r, "reason").as_str()) =>
         {
             State::Waiting
         }
@@ -636,7 +612,7 @@ fn instance(
     object: &DynamicObject,
     related: &impl Related,
     tree: &Tree,
-    denied: &BTreeSet<String>,
+    answers: &BTreeMap<String, bool>,
 ) -> Instance {
     let status = object.data["status"].clone();
     let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
@@ -672,10 +648,24 @@ fn instance(
     let outputs = outputs(&status, ui);
     let columns = cells(&object.data["spec"], ui);
     let found = workloads::walk(&objects, tree);
-    let (workloads, workloads_denied) = workloads(&namespace, &objects, &found, related, denied);
-    let (volumes, volumes_denied) = volumes(&namespace, &status, &found, denied);
+    let (workloads, workloads_denied) = workloads(&namespace, &objects, &found, related, answers);
+    let (volumes, volumes_denied) = volumes(&namespace, &status, &found, related, answers);
+    let dependencies = dependencies(&namespace, &status, related);
+    let pods = if granted(answers, &workloads::pod_question(&namespace)) {
+        workloads::pods(&objects, tree)
+    } else {
+        Vec::new()
+    };
+    let why = crate::why::why(&crate::why::Facts {
+        state,
+        conditions: &conditions,
+        dependencies: &dependencies,
+        workloads: &workloads,
+        pods: &pods,
+    });
     Instance {
-        dependencies: dependencies(&namespace, &status, related),
+        why,
+        dependencies,
         grants: grants(&namespace, &kind_name, &name, related),
         claims: claims(&namespace, &kind_name, &name, related),
         grants_denied: None,
@@ -739,6 +729,8 @@ mod tests {
         workloads: Vec<(&'static str, Arc<DynamicObject>)>,
         /// cert-manager's Certificates, when it is installed.
         certificates: Option<Vec<Arc<DynamicObject>>>,
+        /// The reclaim policy of each PersistentVolume, by name.
+        reclaim: BTreeMap<String, String>,
     }
 
     impl Related for World {
@@ -777,6 +769,9 @@ mod tests {
                 .map(|(kind, o)| workloads::test_node(kind, o.clone()))
                 .collect()
         }
+        fn reclaim_policy(&self, volume: &str) -> Option<String> {
+            self.reclaim.get(volume).cloned()
+        }
         fn certificates(&self, namespace: &str) -> Option<Vec<Arc<DynamicObject>>> {
             self.certificates.as_ref().map(|all| {
                 all.iter()
@@ -785,6 +780,32 @@ mod tests {
                     .collect()
             })
         }
+    }
+
+    /// The instances of `kinds` in `shop` for a person who answered yes to
+    /// every workload question of `world`'s objects.
+    fn listed(kinds: Vec<Kind<'_>>, world: &World) -> Vec<Instance> {
+        let tree = Tree::new(world.nodes("shop"));
+        let answers = answer(&kinds, &tree, world, &[]);
+        list("shop", kinds, world, &tree, &answers)
+    }
+
+    /// The answers of a person to the workload questions of `kinds` in
+    /// `shop`: no to the permissions in `no`, yes to the others.
+    fn answer(
+        kinds: &[Kind<'_>],
+        tree: &Tree,
+        world: &World,
+        no: &[&str],
+    ) -> BTreeMap<String, bool> {
+        workload_questions("shop", kinds, tree, world.certificates.is_some())
+            .iter()
+            .map(|q| q.permission())
+            .map(|p| {
+                let allowed = !no.contains(&p.as_str());
+                (p, allowed)
+            })
+            .collect()
     }
 
     fn from<T: serde::de::DeserializeOwned>(value: Value) -> Arc<T> {
@@ -847,9 +868,15 @@ mod tests {
                     1,
                     status(1, ("False", "RequirementsNotMet"), "False"),
                 ),
+                object(
+                    "i",
+                    "shop",
+                    1,
+                    status(1, ("False", "WaitingForDependencies"), "False"),
+                ),
             ],
         };
-        let list = list("shop", [kind], &World::default(), &BTreeSet::new());
+        let list = listed(vec![kind], &World::default());
         let states: Vec<_> = list.iter().map(|i| (i.name.as_str(), i.state)).collect();
         assert_eq!(
             states,
@@ -861,6 +888,7 @@ mod tests {
                 ("e", State::Pending),
                 ("f", State::Pending),
                 ("h", State::Waiting),
+                ("i", State::Waiting),
             ]
         );
         assert_eq!(list[0].kind, "Store");
@@ -886,7 +914,7 @@ mod tests {
                 object("alpha", "shop", 1, status()),
             ],
         };
-        let list = list("shop", [zulu, alpha], &World::default(), &BTreeSet::new());
+        let list = listed(vec![zulu, alpha], &World::default());
         let rows: Vec<_> = list
             .iter()
             .map(|i| (i.kind.as_str(), i.crd.as_str(), i.name.as_str()))
@@ -914,7 +942,7 @@ mod tests {
             template: None,
             instances: vec![object("a", "shop", 1, status)],
         };
-        let list = list("shop", [kind], &World::default(), &BTreeSet::new());
+        let list = listed(vec![kind], &World::default());
         assert_eq!(
             serde_json::to_value(&list[0].objects).expect("json"),
             json!([
@@ -936,7 +964,7 @@ mod tests {
             template: None,
             instances: vec![object("a", "shop", 1, status)],
         };
-        let list = list("shop", [kind], &World::default(), &BTreeSet::new());
+        let list = listed(vec![kind], &World::default());
         assert_eq!(
             serde_json::to_value(&list[0].volumes).expect("json"),
             json!([
@@ -960,7 +988,7 @@ mod tests {
             template: None,
             instances: vec![object("a", "shop", 1, status)],
         };
-        let list = list("shop", [kind], &World::default(), &BTreeSet::new());
+        let list = listed(vec![kind], &World::default());
         assert_eq!(list[0].binding_secret.as_deref(), Some("a-toy-binding"));
         assert_eq!(
             serde_json::to_value(&list[0].outputs).expect("json"),
@@ -1010,9 +1038,7 @@ mod tests {
             template: Some(&template),
             instances: vec![object("a", "shop", 1, status)],
         };
-        let outputs = list("shop", [kind], &World::default(), &BTreeSet::new())
-            .remove(0)
-            .outputs;
+        let outputs = listed(vec![kind], &World::default()).remove(0).outputs;
         let shown: Vec<_> = outputs
             .iter()
             .map(|o| {
@@ -1056,9 +1082,7 @@ mod tests {
             template: Some(&template),
             instances: vec![o],
         };
-        let columns = list("shop", [kind], &World::default(), &BTreeSet::new())
-            .remove(0)
-            .columns;
+        let columns = listed(vec![kind], &World::default()).remove(0).columns;
         assert_eq!(
             serde_json::to_value(&columns).expect("json"),
             json!([
@@ -1075,7 +1099,7 @@ mod tests {
             instances: vec![object("b", "shop", 1, json!({}))],
         };
         assert!(
-            list("shop", [orphan], &World::default(), &BTreeSet::new())[0]
+            listed(vec![orphan], &World::default())[0]
                 .columns
                 .is_empty()
         );
@@ -1100,7 +1124,7 @@ mod tests {
             template: None,
             instances: vec![object("a", "shop", 1, status)],
         };
-        list("shop", [kind], world, &BTreeSet::new()).remove(0)
+        listed(vec![kind], world).remove(0)
     }
 
     #[test]
@@ -1283,7 +1307,7 @@ mod tests {
             instances: vec![object("a", "shop", 1, status.clone())],
         };
         assert_eq!(
-            workload_questions("shop", &[kind()], &world, true)
+            workload_questions("shop", &[kind()], &Tree::new(world.nodes("shop")), true)
                 .iter()
                 .map(Question::permission)
                 .collect::<Vec<_>>(),
@@ -1294,7 +1318,7 @@ mod tests {
                 "list certificates.cert-manager.io in shop",
             ]
         );
-        let a = list("shop", [kind()], &world, &BTreeSet::new()).remove(0);
+        let a = listed(vec![kind()], &world).remove(0);
         assert_eq!(
             serde_json::to_value(&a.workloads).expect("json"),
             json!([
@@ -1315,11 +1339,13 @@ mod tests {
 
         // A person who may not list Deployments or Certificates sees
         // neither, and the permissions they lack.
-        let denied = BTreeSet::from([
-            "list deployments.apps in shop".to_owned(),
-            "list certificates.cert-manager.io in shop".to_owned(),
-        ]);
-        let a = list("shop", [kind()], &world, &denied).remove(0);
+        let no = [
+            "list deployments.apps in shop",
+            "list certificates.cert-manager.io in shop",
+        ];
+        let tree = Tree::new(world.nodes("shop"));
+        let answers = answer(&[kind()], &tree, &world, &no);
+        let a = list("shop", [kind()], &world, &tree, &answers).remove(0);
         let kinds: Vec<&str> = a.workloads.iter().map(|w| w.kind.as_str()).collect();
         assert_eq!(kinds, ["Ingress", "Service"]);
         assert!(a.workloads[0].facts[0].state.is_none());
@@ -1337,11 +1363,12 @@ mod tests {
             ..world
         };
         assert!(
-            !workload_questions("shop", &[kind()], &without, false)
+            !workload_questions("shop", &[kind()], &tree, false)
                 .iter()
                 .any(|q| q.resource == "certificates")
         );
-        let a = list("shop", [kind()], &without, &denied).remove(0);
+        let answers = answer(&[kind()], &tree, &without, &no);
+        let a = list("shop", [kind()], &without, &tree, &answers).remove(0);
         assert_eq!(a.workloads_denied, ["list deployments.apps in shop"]);
     }
 
@@ -1373,8 +1400,16 @@ mod tests {
                     "db-data",
                     json!({
                         "spec": {"accessModes": ["ReadWriteOnce"], "storageClassName": "local-path",
-                                 "resources": {"requests": {"storage": "1Gi"}}},
+                                 "resources": {"requests": {"storage": "1Gi"}}, "volumeName": "pv-1"},
                         "status": {"phase": "Bound", "capacity": {"storage": "1Gi"}},
+                    }),
+                ),
+                owned(
+                    "PersistentVolumeClaim",
+                    "db-wal",
+                    json!({
+                        "spec": {"accessModes": ["ReadWriteOnce"], "volumeName": "pv-2"},
+                        "status": {"phase": "Bound"},
                     }),
                 ),
                 owned(
@@ -1387,6 +1422,10 @@ mod tests {
                     }),
                 ),
             ],
+            reclaim: BTreeMap::from([
+                ("pv-1".to_owned(), "Retain".to_owned()),
+                ("pv-2".to_owned(), "Delete".to_owned()),
+            ]),
             ..World::default()
         };
         let status = json!({
@@ -1399,7 +1438,7 @@ mod tests {
             instances: vec![object("a", "shop", 1, status.clone())],
         };
         assert_eq!(
-            workload_questions("shop", &[kind()], &world, true)
+            workload_questions("shop", &[kind()], &Tree::new(world.nodes("shop")), true)
                 .iter()
                 .map(Question::permission)
                 .collect::<Vec<_>>(),
@@ -1409,7 +1448,7 @@ mod tests {
                 "list pods in shop"
             ]
         );
-        let a = list("shop", [kind()], &world, &BTreeSet::new()).remove(0);
+        let a = listed(vec![kind()], &world).remove(0);
         assert_eq!(
             serde_json::to_value(&a.workloads).expect("json"),
             json!([
@@ -1426,21 +1465,29 @@ mod tests {
                 ]},
             ])
         );
-        // The Cluster's claim is among the volumes, not the workloads.
+        // The Cluster's claims are among the volumes, not the workloads,
+        // each kept or not when its namespace goes, by its volume's policy.
         assert_eq!(
             serde_json::to_value(&a.volumes).expect("json"),
             json!([
                 {"claim": "db-data", "via": {"kind": "Cluster", "name": "db"},
                  "requested": "1Gi", "capacity": "1Gi", "storageClass": "local-path",
-                 "accessModes": ["ReadWriteOnce"], "phase": "Bound", "health": "healthy"},
+                 "accessModes": ["ReadWriteOnce"], "phase": "Bound", "health": "healthy",
+                 "volume": "pv-1", "retained": true},
+                {"claim": "db-wal", "via": {"kind": "Cluster", "name": "db"},
+                 "accessModes": ["ReadWriteOnce"], "phase": "Bound", "health": "healthy",
+                 "volume": "pv-2", "retained": false},
             ])
         );
         assert!(a.volumes_denied.is_none());
-        let denied = BTreeSet::from([
-            "list pods in shop".to_owned(),
-            "list persistentvolumeclaims in shop".to_owned(),
-        ]);
-        let a = list("shop", [kind()], &world, &denied).remove(0);
+        let tree = Tree::new(world.nodes("shop"));
+        let answers = answer(
+            &[kind()],
+            &tree,
+            &world,
+            &["list pods in shop", "list persistentvolumeclaims in shop"],
+        );
+        let a = list("shop", [kind()], &world, &tree, &answers).remove(0);
         assert_eq!(a.workloads.len(), 1);
         assert_eq!(a.workloads_denied, ["list pods in shop"]);
         assert!(a.volumes.is_empty());
@@ -1448,5 +1495,96 @@ mod tests {
             a.volumes_denied.as_deref(),
             Some("list persistentvolumeclaims in shop")
         );
+    }
+
+    #[test]
+    fn a_pod_s_reason_shows_only_to_whoever_answered_yes_to_listing_pods() {
+        let owned = |kind: &'static str, name: &str, owner: Value, rest: Value| {
+            let mut value = json!({
+                "apiVersion": "v1", "kind": kind,
+                "metadata": {"name": name, "namespace": "shop", "uid": name,
+                             "ownerReferences": [owner]},
+            });
+            if let (Some(value), Some(rest)) = (value.as_object_mut(), rest.as_object()) {
+                value.extend(rest.clone());
+            }
+            (kind, from::<DynamicObject>(value))
+        };
+        let deployment = from::<DynamicObject>(json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": {"name": "web", "namespace": "shop", "uid": "web"},
+            "spec": {"replicas": 1, "template": {"spec": {"containers": [
+                {"name": "app", "image": "registry.invalid/web:1"}]}}},
+            "status": {"replicas": 1, "updatedReplicas": 1},
+        }));
+        let set = owned(
+            "ReplicaSet",
+            "web-7f",
+            json!({"apiVersion": "apps/v1", "kind": "Deployment", "name": "web", "uid": "web"}),
+            json!({}),
+        );
+        let pod = owned(
+            "Pod",
+            "web-7f-x2x4q",
+            json!({"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "web-7f", "uid": "web-7f"}),
+            json!({
+                "spec": {"containers": [{"name": "app", "image": "registry.invalid/web:1"}]},
+                "status": {"phase": "Pending", "containerStatuses": [{
+                    "name": "app", "restartCount": 0,
+                    "state": {"waiting": {"reason": "ImagePullBackOff",
+                                          "message": "Back-off pulling image"}},
+                }]},
+            }),
+        );
+        let status = json!({
+            "observedGeneration": 1,
+            "conditions": [
+                {"type": "Rendered", "status": "True", "reason": "Rendered", "message": "applied 1 object"},
+                {"type": "Ready", "status": "False", "reason": "NotReady", "message": ""},
+            ],
+            "objects": [{"apiVersion": "apps/v1", "kind": "Deployment", "name": "web", "manifest": "app"}],
+        });
+        let kind = || Kind {
+            crd: "stores.templates.example.com",
+            template: None,
+            instances: vec![object("a", "shop", 1, status.clone())],
+        };
+        // The questions are asked while the Deployment has no pods yet;
+        // its first pod arrives while they are answered.
+        let before = World {
+            workloads: vec![("Deployment", deployment.clone()), set.clone()],
+            ..World::default()
+        };
+        let after = World {
+            workloads: vec![("Deployment", deployment), set, pod],
+            ..World::default()
+        };
+        let asked = Tree::new(before.nodes("shop"));
+        let answers = answer(&[kind()], &asked, &before, &[]);
+        assert!(!answers.contains_key("list pods in shop"));
+
+        // Built from the objects the questions saw, or from the newer ones,
+        // the list shows nothing of the pod the person was not asked about.
+        let now = Tree::new(after.nodes("shop"));
+        for tree in [&asked, &now] {
+            let a = list("shop", [kind()], &after, tree, &answers).remove(0);
+            let why = a.why.expect("a reason");
+            assert!(!why.failed, "{why:?}");
+            assert_ne!(why.short, "image cannot be pulled");
+            assert!(!why.detail.contains("web-7f-x2x4q"), "{why:?}");
+            assert!(!why.detail.contains("Back-off"), "{why:?}");
+        }
+
+        // Nor to a person who answered no.
+        let answers = answer(&[kind()], &now, &after, &["list pods in shop"]);
+        let a = list("shop", [kind()], &after, &now, &answers).remove(0);
+        assert_ne!(a.why.expect("a reason").short, "image cannot be pulled");
+
+        // A person who may list pods, asked about the pod, sees why.
+        let a = listed(vec![kind()], &after).remove(0);
+        let why = a.why.expect("a reason");
+        assert_eq!(why.short, "image cannot be pulled");
+        assert!(why.failed);
+        assert!(why.detail.contains("web-7f-x2x4q"), "{why:?}");
     }
 }

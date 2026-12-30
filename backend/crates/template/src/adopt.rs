@@ -14,8 +14,8 @@
 use appbahn_api::ResourceTemplateSpec;
 use serde_json::{Value, json};
 
-use crate::check::{Rejection, reason};
 use crate::path::at;
+use crate::rejection::{Rejection, reason};
 use crate::slots;
 
 /// Restoring from a retained volume.

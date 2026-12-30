@@ -24,7 +24,7 @@
     "@fontsource/geist": "5.3.1",
     "@fontsource/inter": "5.3.1",
     "@fontsource/jetbrains-mono": "5.3.1",
-    "@lucide/svelte": "1.89.0"
+    "@lucide/svelte": "1.90.0"
   },
   "peerDependencies": {
     "svelte": "^5.57.3"

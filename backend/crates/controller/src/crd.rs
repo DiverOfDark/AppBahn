@@ -104,6 +104,20 @@ pub fn generated(
     serde_json::from_value(value).expect("the generated CRD matches the CRD type")
 }
 
+/// Whether a live CRD is as `generated`: its spec, and the labels and
+/// annotations AppBahn sets.
+pub fn as_generated(live: &CustomResourceDefinition, generated: &CustomResourceDefinition) -> bool {
+    let kept = |want: &Option<std::collections::BTreeMap<String, String>>,
+                have: &Option<std::collections::BTreeMap<String, String>>| {
+        want.iter()
+            .flatten()
+            .all(|(k, v)| have.as_ref().and_then(|h| h.get(k)) == Some(v))
+    };
+    !drifted(&live.spec, &generated.spec)
+        && kept(&generated.metadata.labels, &live.metadata.labels)
+        && kept(&generated.metadata.annotations, &live.metadata.annotations)
+}
+
 /// Whether a live CRD's spec differs from the generated one, beyond the
 /// defaults the API server fills in.
 pub fn drifted(
@@ -350,5 +364,28 @@ mod tests {
             json!({"type": "string"});
         let edited: CustomResourceDefinitionSpec = serde_json::from_value(live).expect("spec");
         assert!(drifted(&edited, &generated));
+    }
+    #[test]
+    fn a_live_crd_is_as_generated_with_others_labels_but_not_without_its_own() {
+        let parameters = json!({"type": "object"});
+        let generated = generated("store", &spec(), &parameters);
+        let mut live = generated.clone();
+        live.metadata
+            .labels
+            .get_or_insert_default()
+            .insert("someone.example.com/else".into(), "yes".into());
+        live.metadata.resource_version = Some("7".into());
+        assert!(as_generated(&live, &generated));
+        live.metadata
+            .labels
+            .get_or_insert_default()
+            .remove(TEMPLATE_LABEL);
+        assert!(!as_generated(&live, &generated));
+        let mut annotated = generated.clone();
+        annotated.metadata.annotations = None;
+        assert!(!as_generated(&annotated, &generated));
+        let mut edited = generated.clone();
+        edited.spec.names.short_names = Some(vec!["st".into()]);
+        assert!(!as_generated(&edited, &generated));
     }
 }

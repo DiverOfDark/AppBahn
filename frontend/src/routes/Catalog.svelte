@@ -398,24 +398,6 @@
 {/if}
 
 <style>
-  .crumbs {
-    display: flex;
-    gap: var(--space-1);
-    margin-bottom: var(--space-2);
-    font-size: var(--text-sm);
-    color: var(--text-tertiary);
-  }
-
-  .crumbs a {
-    color: var(--text-secondary);
-    text-decoration: none;
-  }
-
-  .crumbs a:hover {
-    color: var(--accent-text);
-    text-decoration: underline;
-  }
-
   .filter {
     display: flex;
     align-items: center;

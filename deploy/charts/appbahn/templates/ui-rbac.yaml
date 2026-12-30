@@ -27,6 +27,7 @@ rules:
       - resourcetemplates
       - resourcegrants
       - resourceclaims
+      - projects
     verbs:
       - get
       - list
@@ -82,6 +83,19 @@ rules:
     resources:
       - namespaces
       - events
+      - persistentvolumes
+      - resourcequotas
+      - limitranges
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - ""
+    resourceNames:
+      - appbahn-canvas-layout
+    resources:
+      - configmaps
     verbs:
       - get
       - list

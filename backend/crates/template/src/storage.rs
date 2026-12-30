@@ -11,8 +11,8 @@
 
 use appbahn_api::{DELETE, RETAIN, ResourceTemplateSpec};
 
-use crate::check::{Rejection, reason};
 use crate::path::at;
+use crate::rejection::{Rejection, reason};
 
 /// The `deletionPolicy` an instance of the template has when it names
 /// none: the first of the policies the template lists, else `Retain` for a

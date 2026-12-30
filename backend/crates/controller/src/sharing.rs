@@ -41,16 +41,19 @@ use appbahn_api::{
     RenderedObject, ResourceClaim, ResourceGrant, ResourceRef, TENANT_FINALIZER,
 };
 use appbahn_template::tenancy::{CLAIM, Tenancy, aggregate};
-use appbahn_template::{FieldPath, Problem, Secrets, Unread, names, objects, secure_random};
+use appbahn_template::{
+    Applied, FieldPath, Problem, Secrets, Unread, names, objects, secure_random,
+};
 use k8s_openapi::api::core::v1::{Namespace, Secret};
 use k8s_openapi::jiff::Timestamp;
-use kube::api::{DeleteParams, DynamicObject, ListParams, Patch, PatchParams, PostParams};
+use kube::api::{DeleteParams, DynamicObject, ListParams, Patch, PatchParams};
 use kube::runtime::reflector::ObjectRef;
 use kube::{Api, Client, Error, ResourceExt};
 use serde_json::{Value, json};
 
 use crate::apply::{Applier, Refusal, controlled_by, gvk};
-use crate::instances::{Reads, SecretReader, State};
+use crate::secrets::{Reads, SecretReader};
+use crate::status::State;
 
 /// The reasons of the conditions sharing gives.
 pub mod reason {
@@ -228,7 +231,7 @@ pub async fn release_claim(client: &Client, namespace: &str, name: &str) -> Resu
     let Some(claim) = api.get_opt(name).await? else {
         return Ok(());
     };
-    crate::dependencies::set_finalizers(&api, &claim, &[(TENANT_FINALIZER, false)]).await
+    crate::set_finalizers(&api, &claim, &[(TENANT_FINALIZER, false)]).await
 }
 
 /// A claim's tenant outputs, from its binding Secret in its namespace,
@@ -262,16 +265,10 @@ pub async fn copy(
     let namespace = instance["metadata"]["namespace"]
         .as_str()
         .unwrap_or_default();
-    let uid = instance["metadata"]["uid"].as_str().unwrap_or_default();
-    let api = Api::<Secret>::namespaced(client.clone(), namespace);
-    if let Some(existing) = api.get_opt(name).await? {
-        let ours = controlled_by(&existing, uid);
-        if !ours {
-            return Ok(Err(format!(
-                "the Secret {name}, which the tenant's credentials are copied to, exists and is not this resource's"
-            )));
-        }
+    if let Some(why) = copy_refusal(client, instance, name).await? {
+        return Ok(Err(why));
     }
+    let api = Api::<Secret>::namespaced(client.clone(), namespace);
     let secret = json!({
         "apiVersion": "v1",
         "kind": "Secret",
@@ -300,6 +297,30 @@ pub async fn copy(
     }
 }
 
+/// Why the copy of a tenant's binding Secret may not be written as `name`
+/// in the namespace of `instance`, as JSON, if it may not: a Secret of that
+/// name exists and is not the instance's.
+pub async fn copy_refusal(
+    client: &Client,
+    instance: &Value,
+    name: &str,
+) -> Result<Option<String>, Error> {
+    let namespace = instance["metadata"]["namespace"]
+        .as_str()
+        .unwrap_or_default();
+    let uid = instance["metadata"]["uid"].as_str().unwrap_or_default();
+    let api = Api::<Secret>::namespaced(client.clone(), namespace);
+    let theirs = api
+        .get_opt(name)
+        .await?
+        .is_some_and(|existing| !controlled_by(&existing, uid));
+    Ok(theirs.then(|| {
+        format!(
+            "the Secret {name}, which the tenant's credentials are copied to, exists and is not this resource's"
+        )
+    }))
+}
+
 /// Deletes the copy `name` of a tenant's credentials in `namespace`, when
 /// it is the instance's with the uid `uid`.
 pub async fn delete_copy(
@@ -314,11 +335,7 @@ pub async fn delete_copy(
     };
     let ours = controlled_by(&existing, uid);
     if ours {
-        match api.delete(name, &DeleteParams::background()).await {
-            Ok(_) => {}
-            Err(Error::Api(s)) if s.code == 404 => {}
-            Err(e) => return Err(e),
-        }
+        crate::written(api.delete(name, &DeleteParams::background()).await)?;
     }
     Ok(())
 }
@@ -523,10 +540,9 @@ pub(crate) struct Serving<'a> {
     pub deps: &'a Value,
     /// The instance's objects, by manifest id, as the API server has them.
     pub observed: &'a BTreeMap<String, Value>,
-    /// The uids of the instance's objects, whose Secrets the tenancy may
-    /// read, and the Secrets the instance rendered.
-    pub owners: &'a BTreeSet<String>,
-    pub rendered: &'a BTreeSet<String>,
+    /// What the instance applied: the tenancy may read the Secrets its
+    /// objects own and those it rendered.
+    pub applied: &'a Applied,
 }
 
 /// What serving the claims did.
@@ -724,11 +740,7 @@ async fn credentials(client: &Client, claim: &ResourceClaim) -> Result<String, E
         "stringData": {"username": claim.name_any(), "password": secure_random(32)},
     }))
     .map_err(Error::SerdeError)?;
-    let params = PostParams {
-        field_manager: Some(FIELD_MANAGER.to_owned()),
-        ..PostParams::default()
-    };
-    match api.create(&params, &secret).await {
+    match api.create(&crate::created_as_manager(), &secret).await {
         Ok(_) => Ok(name),
         Err(Error::Api(s)) if s.code == 409 => Ok(name),
         Err(e) => Err(e),
@@ -756,13 +768,16 @@ async fn render(
         namespace: namespace.clone(),
         reads: (serving.reads, serving.reading.clone()),
         secrets: Secrets::new(),
-        owners: serving.owners.clone(),
-        rendered: serving
-            .rendered
-            .iter()
-            .cloned()
-            .chain([credentials])
-            .collect(),
+        applied: Applied {
+            rendered: serving
+                .applied
+                .rendered
+                .iter()
+                .cloned()
+                .chain([credentials])
+                .collect(),
+            ..serving.applied.clone()
+        },
     };
     let mut observed = serving.observed.clone();
     observed.insert(CLAIM.to_owned(), claim_value.clone());

@@ -1,6 +1,8 @@
 <!--
   An instance's actions: Edit, which opens its form with its parameters,
-  and Delete, which asks first. The confirmation names the instance and
+  whose Save adds a pending change, the changes to it still pending, which
+  open their review, and Delete, which asks first and is sent at once.
+  The confirmation names the instance and
   says what deleting it does: to its data, as its `DataProtected`
   condition says, with a warning when nothing keeps it; to its volumes;
   and that it waits while other instances use it or claim it. Each action
@@ -12,10 +14,22 @@
   import { Button } from "@appbahn/design";
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import { deleteInstance, type Instance } from "../lib/api";
+  import { pending } from "../lib/pending.svelte";
+  import { sameInstance } from "../lib/queue";
   import { link, navigate } from "../lib/router.svelte";
+  import { sidebarAddress } from "../lib/selection.svelte";
 
-  let { instance, namespace }: { instance: Instance; namespace: string } =
-    $props();
+  let {
+    instance,
+    namespace,
+    docked = false,
+  }: {
+    instance: Instance;
+    namespace: string;
+    /** Whether the view shows in the project page's sidebar, where its
+     * form opens too. */
+    docked?: boolean;
+  } = $props();
 
   let dialog: HTMLDialogElement | undefined = $state();
   let menu: HTMLDivElement | undefined = $state();
@@ -24,11 +38,25 @@
   let refused = $state("");
 
   const editAddress = $derived(
-    `/edit?${new URLSearchParams({
-      template: instance.template,
-      namespace,
-      name: instance.name,
-    }).toString()}`,
+    docked
+      ? sidebarAddress(namespace, {
+          select: `${instance.crd}/${instance.name}`,
+          edit: "1",
+        })
+      : `/edit?${new URLSearchParams({
+          template: instance.template,
+          namespace,
+          name: instance.name,
+        }).toString()}`,
+  );
+
+  /** The changes to it that wait to be applied. */
+  const waiting = $derived(
+    pending.list.filter(
+      (c) =>
+        c.state !== "applied" &&
+        sameInstance(c, { namespace, crd: instance.crd, name: instance.name }),
+    ).length,
   );
 
   /** Whether deleting keeps the data, as the controller says. */
@@ -105,6 +133,16 @@
       aria-describedby={instance.edit ? deniedId : undefined}
     >
       Edit
+    </Button>
+  {/if}
+  {#if waiting > 0}
+    <Button
+      variant="ghost"
+      aria-haspopup="dialog"
+      onclick={() => (pending.open = true)}
+      data-instance-pending={waiting}
+    >
+      {waiting === 1 ? "1 pending change" : `${waiting} pending changes`}
     </Button>
   {/if}
   <button
@@ -287,17 +325,6 @@
 
   dialog {
     width: min(36rem, calc(100vw - 2 * var(--space-2)));
-    padding: var(--space-3);
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-card);
-    background: var(--bg-overlay);
-    color: var(--text-primary);
-    box-shadow: var(--shadow-float);
-  }
-
-  dialog::backdrop {
-    background: var(--bg-base);
-    opacity: 0.7;
   }
 
   h2 {

@@ -112,21 +112,7 @@ fn on_self(expr: &str, vars: &[&str]) -> String {
         let c = b[i];
         if c == b'\'' || c == b'"' {
             let start = i;
-            let triple = b[i..].starts_with(&[c, c, c]);
-            i += if triple { 3 } else { 1 };
-            while i < b.len() {
-                if b[i] == b'\\' {
-                    i += 2;
-                } else if triple && b[i..].starts_with(&[c, c, c]) {
-                    i += 3;
-                    break;
-                } else if !triple && b[i] == c {
-                    i += 1;
-                    break;
-                } else {
-                    i += 1;
-                }
-            }
+            i = appbahn_cel::skip_quoted(b, i);
             out.push_str(&expr[start..i.min(b.len())]);
             after_dot = false;
         } else if c.is_ascii_alphabetic() || c == b'_' {

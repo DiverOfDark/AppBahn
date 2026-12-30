@@ -32,6 +32,7 @@
 
 pub mod adopt;
 pub mod check;
+pub(crate) mod expr;
 pub mod hints;
 pub mod mapping;
 pub mod names;
@@ -39,16 +40,21 @@ pub mod objects;
 pub mod parameters;
 pub mod path;
 pub mod refs;
+pub mod rejection;
 pub mod render;
+pub(crate) mod scope;
 pub mod secrets;
 pub mod slots;
 pub mod storage;
 pub mod tenancy;
+pub(crate) mod tenant;
 
-pub use check::{Checked, Rejection, check};
+pub use check::{Checked, check};
 pub use path::{FieldPath, Step};
+pub use rejection::Rejection;
 pub use render::{
-    MAX_SECRETS, Problem, Read, Rendered, Renderer, Secrets, Unread, secure_random, with_secrets,
+    Applied, MAX_SECRETS, Problem, Read, Rendered, Renderer, Secrets, Unread, secure_random,
+    with_secrets,
 };
 pub use secrets::{check_provides, secret_outputs};
 
@@ -65,9 +71,9 @@ pub fn check_contracts<'c>(
 ) -> Result<(), Rejection> {
     check_provides(spec, &find)?;
     check::check_requires(spec, &find)?;
-    if let Some(tenancy) = tenancy::spec(spec) {
-        check_provides(&tenancy, &find).map_err(|r| tenancy::within(spec, r))?;
-        check::check_requires(&tenancy, &find).map_err(|r| tenancy::within(spec, r))?;
+    if let Some(tenancy) = tenant::spec(spec) {
+        check_provides(&tenancy, &find).map_err(|r| tenant::within(spec, r))?;
+        check::check_requires(&tenancy, &find).map_err(|r| tenant::within(spec, r))?;
     }
     Ok(())
 }

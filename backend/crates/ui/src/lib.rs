@@ -7,19 +7,28 @@
 
 pub mod access;
 pub mod cache;
+pub mod canvas;
 pub mod catalog;
 pub mod changes;
 pub mod config;
+pub mod diff;
 pub mod instances;
 pub mod jwt;
+pub mod layout;
+pub mod namespace;
+pub mod object;
 pub mod oidc;
 pub mod panel;
+pub mod projects;
+pub mod quotas;
 pub mod rbac;
 pub mod search;
 pub mod server;
 pub mod session;
+pub mod status;
 pub mod volumes;
 mod watching;
+pub mod why;
 pub mod workloads;
 
 use std::sync::Arc;

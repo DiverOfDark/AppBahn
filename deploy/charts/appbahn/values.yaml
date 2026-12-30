@@ -84,6 +84,12 @@ ui:
   # What the UI logs, as RUST_LOG filters it.
   logLevel: info
 
+  # Scripts the UI's page loads before the app, in order: paths on the UI's
+  # host, such as /tools/feedback.js served by an Ingress of your own, or
+  # http(s):// URLs. They run with the signed-in person's session, so list
+  # only scripts you trust.
+  scripts: []
+
   replicas: 1
   # The port the UI listens on.
   port: 8080

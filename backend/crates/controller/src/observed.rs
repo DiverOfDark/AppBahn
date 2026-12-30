@@ -6,28 +6,24 @@
 //! first in `observes` and the second in its manifests; the controller keeps
 //! one ClusterRole for each list that reads its kinds, and nothing else, and
 //! that joins the UI's read-only role. A kind the cluster does not serve yet
-//! is left out, and added once it is served.
+//! is left out, and added once it is served. A CRD's kind is named as the
+//! CRDs the controller follows name it, with no request; only another
+//! kind, such as a built-in one, is looked up in the cluster's discovery.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 use appbahn_api::{FIELD_MANAGER, ResourceTemplate};
 use futures::StreamExt;
 use k8s_openapi::api::rbac::v1::ClusterRole;
 use kube::api::{Patch, PatchParams};
-use kube::runtime::reflector::{self, Store};
-use kube::runtime::{WatchStreamExt, watcher};
+use kube::runtime::{WatchStreamExt, reflector, watcher};
 use kube::{Api, Client};
-use tokio::time::Instant;
 
-use crate::instances::accepted;
 use crate::rbac;
 use crate::requirements::Installed;
+use crate::status::accepted;
 use crate::watching::Failures;
-
-/// How long after a CRD came the kinds not served are looked up again.
-const LOOK_FOR: Duration = Duration::from_secs(60);
 
 /// A kind the UI reads: its group and kind.
 pub type Observed = (String, String);
@@ -59,9 +55,9 @@ pub fn rendered(templates: &[Arc<ResourceTemplate>]) -> BTreeSet<Observed> {
         .collect()
 }
 
-/// The plural of `kind` in `group`, as the cluster serves it; none while
-/// it does not.
-async fn plural(client: &Client, group: &str, kind: &str) -> Option<String> {
+/// The plural of `kind` in `group`, as the cluster's discovery says; none
+/// while it does not serve it.
+async fn discovered(client: &Client, group: &str, kind: &str) -> Option<String> {
     let found = kube::discovery::group(client, group).await.ok()?;
     found
         .recommended_kind(kind)
@@ -87,16 +83,13 @@ pub async fn run(client: Client, installed: Installed, name: &'static str, wante
     let mut listed = false;
     let mut plurals: BTreeMap<Observed, String> = BTreeMap::new();
     let mut applied: Option<BTreeMap<String, BTreeSet<String>>> = None;
-    // Until when a kind not served is looked up again: for a while after a
-    // CRD came, as discovery may lag behind it, and not forever, as a
-    // template may observe a kind of an operator that is not installed.
-    let mut look_until = Instant::now();
-    // Whether a CRD came or went since the plurals were looked up.
-    let mut refresh = false;
+    // The kinds of no CRD that discovery did not find, not looked up again
+    // until a CRD comes or goes: a template may observe a kind of an
+    // operator that is not installed, and templates change often.
+    let mut not_found: BTreeSet<Observed> = BTreeSet::new();
     let mut failures = Failures::new("watching templates");
     loop {
-        let looking = Instant::now() < look_until;
-        let retry = applied.is_none() || (looking && missing(&store, &plurals, wanted));
+        let retry = applied.is_none();
         tokio::select! {
             event = events.next() => match event {
                 None => return,
@@ -117,10 +110,8 @@ pub async fn run(client: Client, installed: Installed, name: &'static str, wante
                 if changed.is_err() {
                     return;
                 }
-                // A CRD came or went: its kind may be served under another
-                // plural now.
-                refresh = true;
-                look_until = Instant::now() + LOOK_FOR;
+                // A CRD came or went: a kind not found may be served now.
+                not_found.clear();
             }
             () = tokio::time::sleep(crate::retry()), if listed && retry => {}
         }
@@ -133,17 +124,30 @@ pub async fn run(client: Client, installed: Installed, name: &'static str, wante
         // there grants nothing.
         for (group, kind) in &kinds {
             let key = (group.clone(), kind.clone());
-            if !refresh && plurals.contains_key(&key) {
+            if let Some(p) = installed.plural(group, kind) {
+                plurals.insert(key, p);
                 continue;
             }
-            match plural(&client, group, kind).await {
+            if plurals.contains_key(&key) || not_found.contains(&key) {
+                continue;
+            }
+            // A kind of a group the CRDs serve is a CRD's kind, or not
+            // served.
+            let found = if installed.serves_group(group) {
+                None
+            } else {
+                discovered(&client, group, kind).await
+            };
+            match found {
                 Some(p) => {
                     plurals.insert(key, p);
                 }
-                None => tracing::debug!(role = name, %group, %kind, "a kind is not served yet"),
+                None => {
+                    tracing::debug!(role = name, %group, %kind, "a kind is not served yet");
+                    not_found.insert(key);
+                }
             }
         }
-        refresh = false;
         let rules = by_group(&plurals);
         if applied.as_ref() == Some(&rules) {
             continue;
@@ -162,17 +166,6 @@ pub async fn run(client: Client, installed: Installed, name: &'static str, wante
             }
         }
     }
-}
-
-/// Whether an accepted template wants a kind with no plural yet.
-fn missing(
-    store: &Store<ResourceTemplate>,
-    plurals: &BTreeMap<Observed, String>,
-    wanted: Wanted,
-) -> bool {
-    wanted(&store.state())
-        .iter()
-        .any(|kind| !plurals.contains_key(kind))
 }
 
 /// The plurals of `plurals`, by group.

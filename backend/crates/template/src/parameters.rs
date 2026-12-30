@@ -19,8 +19,8 @@ use appbahn_api::PARAMETERS_LABEL;
 use appbahn_cel::{Bindings, Env, Program, Type, Value as Cel};
 use serde_json::{Map, Value};
 
-use crate::check::{Rejection, reason};
 use crate::path::{FieldPath, Step};
+use crate::rejection::{Rejection, reason};
 use appbahn_cel::reads_past_keys;
 
 /// The schema keyword that marks a parameter secret.

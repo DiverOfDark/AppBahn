@@ -32,7 +32,7 @@ use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{FieldsV1, ManagedFieldsEntry};
 use kube::api::{
     ApiResource, DeleteParams, DynamicObject, GroupVersionKind, ListParams, Patch, PatchParams,
-    PostParams, Preconditions,
+    Preconditions,
 };
 use kube::discovery::Scope;
 use kube::{Api, Client, ResourceExt};
@@ -261,10 +261,7 @@ impl Session<'_> {
             Some(live) => live,
             None => match api
                 .create(
-                    &PostParams {
-                        field_manager: Some(FIELD_MANAGER.to_owned()),
-                        ..PostParams::default()
-                    },
+                    &crate::created_as_manager(),
                     &serde_json::from_value(object.clone()).map_err(kube::Error::SerdeError)?,
                 )
                 .await

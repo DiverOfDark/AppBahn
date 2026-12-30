@@ -12,15 +12,19 @@
   Create runs as the person; one who may not create the kind in the
   namespace sees it disabled, with the permission it takes.
 
-  To edit an instance, the same form starts from its current parameters:
-  a parameter its template fixes once the instance exists shows disabled,
-  with the rule's message. Save sends one merge patch of what changed, as
-  the person, which the `kubectl patch` beside the form repeats.
+  To edit an instance, the same form starts from its current parameters,
+  with the changes to it still pending laid over them in order: a
+  parameter its template fixes once the instance exists shows disabled,
+  with the rule's message. Save writes nothing: it adds one merge patch of
+  what changed to the pending changes, which the person applies from the
+  bar, as themselves, and which the `kubectl patch` beside the form
+  repeats. Opened to fix a pending change, the form starts from that
+  change, with what the API server refused of it next to its fields, and
+  Save makes the change anew in its place.
 -->
 <script lang="ts">
   import { Button, EmptyState } from "@appbahn/design";
   import {
-    changeInstance,
     createInstance,
     form as loadForm,
     watch,
@@ -54,17 +58,42 @@
     type Section,
   } from "../lib/form";
   import { currentNamespace, rememberNamespace } from "../lib/namespace.svelte";
+  import {
+    addChange,
+    changeOf,
+    pending,
+    replaceChange,
+    type NewChange,
+  } from "../lib/pending.svelte";
+  import { earlier, merged, type Cause } from "../lib/queue";
   import { navigate, param } from "../lib/router.svelte";
+  import { patchChange, patchCommand } from "../lib/wire";
   import TemplateIcon from "../components/TemplateIcon.svelte";
+  import YamlView from "../components/YamlView.svelte";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import { template as templateEntry, titleOf } from "../lib/templates.svelte";
   import Field from "./Field.svelte";
 
-  let { edit = false }: { edit?: boolean } = $props();
+  let {
+    edit = false,
+    of,
+    saved,
+  }: {
+    edit?: boolean;
+    /** In edit, the instance, when the address does not name it: in the
+     * project page's sidebar. */
+    of?: { template: string; name: string; change?: string };
+    /** In edit, what follows Save, in place of the instance's view. */
+    saved?: () => void;
+  } = $props();
 
-  const template = $derived(param("template"));
+  const template = $derived(of?.template ?? param("template"));
   /** The instance edited, in edit. */
-  const editing = $derived(edit ? param("name") : "");
+  const editing = $derived(edit ? (of?.name ?? param("name")) : "");
+  /** The pending change the form fixes, in edit. */
+  const fixing = $derived(
+    edit ? (of ? (of.change ?? "") : param("change")) : "",
+  );
 
   let namespace = $state(param("namespace") || currentNamespace());
   /** The namespace the form is loaded for. */
@@ -79,6 +108,14 @@
   let held: Record<string, unknown> = $state({});
   /** In edit, what the form held when it opened on the instance. */
   let start: Record<string, unknown> = {};
+  /** In edit, the instance's spec as it will be when this change applies:
+   * as the API server keeps it, with the pending changes before it laid
+   * over it. */
+  let base: Record<string, unknown> = $state({});
+  /** In edit, how many pending changes `base` lays over the instance. */
+  let laid = $state(0);
+  /** Why applying the change the form fixes failed. */
+  let fixReason = $state("");
   let errors: Record<string, string[]> = $state({});
   let refused = $state("");
   let sending = $state(false);
@@ -167,18 +204,49 @@
     void loadForm(t, ns, editing || undefined).then(
       (f) => {
         if (t !== template) return;
+        let fixed: { spec: unknown; causes?: Cause[] } | undefined;
         if (form?.template !== f.template) {
-          const opened = () =>
+          const schema = withUses(f.parameters as Schema, f.slots);
+          let spec = f.instance?.spec as Record<string, unknown> | undefined;
+          if (f.instance) {
+            // What waits to apply to it first, and what the form fixes.
+            const before = earlier(
+              pending.list,
+              { namespace: f.namespace, crd: f.crd, name: f.instance.name },
+              fixing || undefined,
+            );
+            for (const c of before) {
+              spec = merged(spec, (c.body as InstanceChange).spec) as Record<
+                string,
+                unknown
+              >;
+            }
+            laid = before.length;
+            base = spec ?? {};
+            const change = fixing ? changeOf(fixing) : undefined;
+            fixReason = change?.state === "failed" ? (change.reason ?? "") : "";
+            if (change) {
+              fixed = {
+                spec: (change.body as InstanceChange).spec,
+                causes: change.causes,
+              };
+            }
+          }
+          const opened = (over?: unknown) =>
             initial(
-              withUses(f.parameters as Schema, f.slots),
-              f.instance?.spec,
+              schema,
+              over === undefined ? spec : merged(spec, over),
             ) as Record<string, unknown>;
-          held = opened();
+          held = opened(fixed?.spec);
           start = opened();
         }
         if (f.instance) name = f.instance.name;
         form = f;
         failed = "";
+        // What the API server refused of the change fixed shows by its
+        // fields.
+        const causes = fixed?.causes;
+        if (causes) void tick().then(() => show({ message: "", causes }));
       },
       (e: unknown) => {
         failed = e instanceof Error ? e.message : String(e);
@@ -197,7 +265,7 @@
     if (!form) return undefined;
     try {
       if (form.instance) {
-        const before = form.instance.spec as Record<string, unknown>;
+        const before = base;
         return {
           change: {
             apiVersion: form.apiVersion,
@@ -230,11 +298,13 @@
   const command = $derived.by(() => {
     const change = built?.change;
     if (!change || !form?.instance) return "";
-    const patch = JSON.stringify({
-      metadata: { resourceVersion: form.instance.resourceVersion },
-      spec: change.spec,
-    }).replaceAll("'", "'\\''");
-    return `kubectl patch ${form.crd} ${change.metadata.name} -n ${change.metadata.namespace} --type merge -p '${patch}'`;
+    return patchCommand(
+      form.crd,
+      change.metadata.name,
+      change.metadata.namespace,
+      form.instance.resourceVersion,
+      change.spec,
+    );
   });
   const unchanged = $derived(
     !!built?.change && Object.keys(built.change.spec).length === 0,
@@ -402,17 +472,31 @@
       document.getElementById("field-metadata.name")?.focus();
       return;
     }
+    if (built.change && form.instance) {
+      // Collected with the other pending changes, written when applied.
+      const change: NewChange = patchChange(
+        { ...form, instance: form.instance },
+        built.change.spec,
+        `Change ${form.instance.name}: ${Object.keys(built.change.spec).join(", ")}`,
+      );
+      if (fixing && changeOf(fixing)) replaceChange(fixing, change);
+      else addChange(change);
+      if (saved) {
+        saved();
+        return;
+      }
+      const query = new URLSearchParams({
+        namespace: form.namespace,
+        kind: form.crd,
+        name: form.instance.name,
+      });
+      navigate(`/instances?${query.toString()}`);
+      return;
+    }
     sending = true;
     refused = "";
     errors = {};
-    const outcome = built.change
-      ? await changeInstance(built.change).then((o) => ({
-          created: o.changed,
-          refusal: o.refusal,
-        }))
-      : built.object
-        ? await createInstance(built.object)
-        : {};
+    const outcome = built.object ? await createInstance(built.object) : {};
     sending = false;
     if (outcome.created) {
       const query = new URLSearchParams({
@@ -423,7 +507,13 @@
       navigate(`/instances?${query.toString()}`);
       return;
     }
-    const refusal = outcome.refusal ?? { message: "The change failed." };
+    await show(outcome.refusal ?? { message: "The change failed." });
+  }
+
+  /** Shows what the API server refused: each field it names next to the
+   * field, the rest above the buttons; the first field refused takes the
+   * focus. */
+  async function show(refusal: { message: string; causes?: Cause[] | null }) {
     const known = ["metadata.name", ...paths(schema, held, "spec")].filter(
       (p) => p !== "spec",
     );
@@ -500,6 +590,20 @@
       data-form={form.template}
       data-evaluated={evaluated}
     >
+      {#if form.instance && (laid > 0 || fixing)}
+        <p class="text-secondary pending-note" data-laid={laid}>
+          {#if fixing}
+            Fixing a pending change{fixReason
+              ? `, which failed: ${fixReason}`
+              : ""}. Save makes it anew in its place.
+          {/if}
+          {#if laid > 0}
+            It starts from {form.instance.name} with the {laid === 1
+              ? "pending change"
+              : `${laid} pending changes`} before this one laid over it.
+          {/if}
+        </p>
+      {/if}
       <div class="field" data-field="metadata.namespace">
         <label class="name" for="field-metadata.namespace">Namespace</label>
         <input
@@ -696,7 +800,9 @@
         <ChevronRight size={16} strokeWidth={1.5} aria-hidden="true" />
         <span class="summary-title" id="preview-title">YAML</span>
         <span class="text-secondary">
-          what {edit ? "Save" : "Create"} sends, to copy into Git instead
+          {edit
+            ? "the change Save adds, to copy into Git instead"
+            : "what Create sends, to copy into Git instead"}
         </span>
       </summary>
       <div class="preview-head">
@@ -704,11 +810,11 @@
           {copied ? "Copied" : "Copy"}
         </Button>
       </div>
-      <pre class="code-block" data-preview><code>{preview}</code></pre>
+      <YamlView text={preview} data-preview />
       {#if edit}
         <p class="text-secondary note">
-          Save sends the change as one merge patch, as you, which this command
-          repeats:
+          Applied from the pending changes, it is one merge patch, as you, which
+          this command repeats:
         </p>
         <pre class="code-block" data-command><code>{command}</code></pre>
       {:else}
@@ -773,6 +879,14 @@
   }
 
   .help {
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .pending-note {
+    margin: 0;
+    padding-left: var(--space-1);
+    border-left: 2px solid var(--accent-muted);
     font-size: var(--text-sm);
     overflow-wrap: anywhere;
   }

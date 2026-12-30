@@ -187,7 +187,7 @@ fn conforms(doc: &Value, method: &Method, path: &str, reply: &Reply) {
 fn the_check_refuses_a_body_the_document_does_not_describe() {
     let doc = document();
     let me = json!({"$ref": "#/components/schemas/Me"});
-    let good = json!({"name": "Alice", "username": "alice", "groups": [], "platform": true});
+    let good = json!({"name": "Alice", "username": "alice", "groups": [], "platform": true, "version": "1.4.0"});
     assert_eq!(errors(&doc, &me, &good), Vec::<String>::new());
     assert!(!errors(&doc, &me, &json!({"name": "Alice", "username": "alice"})).is_empty());
     let mut extra = good.clone();
@@ -214,6 +214,8 @@ struct Cluster {
     objects: BTreeMap<&'static str, (u16, Value)>,
     /// The access reviews asked: user, verb, resource and namespace.
     reviews: std::sync::Mutex<Vec<[String; 4]>>,
+    /// The writes of a canvas layout sent: method and path.
+    layout_writes: std::sync::Mutex<Vec<String>>,
 }
 
 fn list(items: Vec<Value>) -> (u16, Value) {
@@ -370,7 +372,48 @@ fn objects() -> BTreeMap<&'static str, (u16, Value)> {
         "spec": {},
     });
     let namespace = |name: &str| json!({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": name, "resourceVersion": "1"}});
+    let project = |name: &str, environments: Value, status: Value| {
+        json!({
+            "apiVersion": "appbahn.cloud/v1alpha1", "kind": "Project",
+            "metadata": {"name": name, "resourceVersion": "1", "uid": format!("p-{name}"), "generation": 1},
+            "spec": {"owners": ["checkout"], "environments": environments},
+            "status": status,
+        })
+    };
+    let shop = project(
+        "shop",
+        json!([
+            {"name": "dev", "targets": [{"namespace": "shop-dev"}]},
+            {"name": "prod", "targets": [{"namespace": "shop-prod"}]},
+        ]),
+        json!({
+            "observedGeneration": 1,
+            "environments": [
+                {"name": "dev", "namespace": "shop-dev", "ready": true},
+                {"name": "prod", "namespace": "shop-prod", "ready": true},
+            ],
+            "orphaned": [{"namespace": "shop-staging", "environment": "staging"}],
+        }),
+    );
+    let books = project(
+        "books",
+        json!([{"name": "dev", "targets": [{"namespace": "books-dev"}]}]),
+        json!({}),
+    );
     BTreeMap::from([
+        (
+            "/apis/appbahn.cloud/v1alpha1/projects",
+            list(vec![shop, books]),
+        ),
+        ("/api/v1/persistentvolumes", list(vec![])),
+        (
+            "/api/v1/configmaps",
+            list(vec![json!({
+                "apiVersion": "v1", "kind": "ConfigMap",
+                "metadata": {"name": "appbahn-canvas-layout", "namespace": "billing", "resourceVersion": "1"},
+                "data": {},
+            })]),
+        ),
         (
             "/apis/appbahn.cloud/v1alpha1/resourcetemplates",
             list(vec![template.clone()]),
@@ -468,6 +511,67 @@ fn objects() -> BTreeMap<&'static str, (u16, Value)> {
             "/api/v1/namespaces/shop/secrets/hidden",
             failure(403, "Forbidden", "secrets \"hidden\" is forbidden"),
         ),
+        // Discovery of the core group and `apps`, and a Deployment AppBahn
+        // applied, for one object's manifest.
+        (
+            "/api",
+            (
+                200,
+                json!({"kind": "APIVersions", "versions": ["v1"], "serverAddressByClientCIDRs": []}),
+            ),
+        ),
+        (
+            "/api/v1",
+            (
+                200,
+                json!({"kind": "APIResourceList", "groupVersion": "v1", "resources": [
+                    {"name": "secrets", "singularName": "secret", "namespaced": true, "kind": "Secret", "verbs": ["get", "list"]},
+                    {"name": "pods", "singularName": "pod", "namespaced": true, "kind": "Pod", "verbs": ["get", "list"]},
+                ]}),
+            ),
+        ),
+        (
+            "/apis",
+            (
+                200,
+                json!({"kind": "APIGroupList", "apiVersion": "v1", "groups": [{
+                    "name": "apps",
+                    "versions": [{"groupVersion": "apps/v1", "version": "v1"}],
+                    "preferredVersion": {"groupVersion": "apps/v1", "version": "v1"},
+                }]}),
+            ),
+        ),
+        (
+            "/apis/apps/v1",
+            (
+                200,
+                json!({"kind": "APIResourceList", "groupVersion": "apps/v1", "resources": [
+                    {"name": "deployments", "singularName": "deployment", "namespaced": true, "kind": "Deployment", "verbs": ["get", "list"]},
+                ]}),
+            ),
+        ),
+        (
+            "/apis/apps/v1/namespaces/shop/deployments/shop-db",
+            (
+                200,
+                json!({
+                    "apiVersion": "apps/v1", "kind": "Deployment",
+                    "metadata": {
+                        "name": "shop-db", "namespace": "shop",
+                        "annotations": {"appbahn.cloud/manifest": "store"},
+                        "managedFields": [{
+                            "manager": "appbahn", "operation": "Apply", "apiVersion": "apps/v1",
+                            "fieldsType": "FieldsV1", "fieldsV1": {"f:spec": {"f:replicas": {}}},
+                        }],
+                    },
+                    "spec": {"replicas": 2, "paused": false},
+                }),
+            ),
+        ),
+        (
+            "/apis/apps/v1/namespaces/shop/deployments/hidden",
+            failure(403, "Forbidden", "deployments.apps \"hidden\" is forbidden"),
+        ),
     ])
 }
 
@@ -477,8 +581,11 @@ const PANEL: &str = "/api/panel?namespace=shop&kind=stores.templates.example.com
 /// The stand-in: lists and gets from `objects`, holds every watch open,
 /// allows alice everything, carol all but listing claims and Deployments,
 /// dave only listing stores in `shop`, erin listing templates and stores in
-/// `shop` only, and bob nothing, records the
-/// reviews, and serves the identity provider's discovery document.
+/// `shop` only, gina all carol may but patching ConfigMaps, and bob
+/// nothing, records the reviews and the writes of a canvas layout, and
+/// serves the identity provider's discovery document. Only `billing` holds
+/// a canvas layout; creating one in `shop` conflicts when a position in it
+/// has the x 409, as when someone else just created it.
 async fn cluster(
     State(cluster): State<Arc<Cluster>>,
     method: Method,
@@ -534,7 +641,17 @@ async fn cluster(
                         .unwrap_or_default()
                         .is_empty())
                     || (resource == "stores" && attributes["namespace"] == "shop"));
-            let allowed = user == "alice" || (user == "carol" && !withheld) || dave || erin;
+            // Frank may get the project shop, and nothing else.
+            let frank = user == "frank"
+                && attributes["verb"] == "get"
+                && resource == "projects"
+                && attributes["name"] == "shop";
+            // Gina may do all carol may but patch ConfigMaps.
+            let gina = user == "gina"
+                && !withheld
+                && !(attributes["verb"] == "patch" && resource == "configmaps");
+            let allowed =
+                user == "alice" || (user == "carol" && !withheld) || dave || erin || frank || gina;
             let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
             cluster.reviews.lock().expect("the reviews").push([
                 text(user),
@@ -585,8 +702,52 @@ async fn cluster(
             let mut object =
                 cluster.objects["/apis/templates.example.com/v1/stores"].1["items"][0].clone();
             object["spec"] = patch["spec"].clone();
+            object["metadata"]["generation"] = json!(2);
             json(200, object)
         }
+        (Method::POST, path @ "/api/v1/namespaces/shop/configmaps") => {
+            let object: Value = serde_json::from_slice(&body).unwrap_or_default();
+            cluster
+                .layout_writes
+                .lock()
+                .expect("the writes")
+                .push(format!("POST {path}"));
+            let taken = object["data"].as_object().is_some_and(|d| {
+                d.values()
+                    .any(|v| v.as_str().is_some_and(|v| v.starts_with("409,")))
+            });
+            if taken {
+                let (code, body) = failure(
+                    409,
+                    "AlreadyExists",
+                    "configmaps \"appbahn-canvas-layout\" already exists",
+                );
+                return json(code, body);
+            }
+            json(201, object)
+        }
+        (
+            Method::PATCH,
+            path @ ("/api/v1/namespaces/shop/configmaps/appbahn-canvas-layout"
+            | "/api/v1/namespaces/billing/configmaps/appbahn-canvas-layout"),
+        ) => {
+            cluster
+                .layout_writes
+                .lock()
+                .expect("the writes")
+                .push(format!("PATCH {path}"));
+            json(
+                200,
+                json!({"apiVersion": "v1", "kind": "ConfigMap",
+                       "metadata": {"name": "appbahn-canvas-layout", "resourceVersion": "2"}}),
+            )
+        }
+        (Method::DELETE, "/api/v1/namespaces/shop-staging") => json(
+            200,
+            json!({"apiVersion": "v1", "kind": "Namespace",
+                   "metadata": {"name": "shop-staging", "deletionTimestamp": "2026-12-06T10:00:00Z"},
+                   "status": {"phase": "Terminating"}}),
+        ),
         (Method::DELETE, "/apis/templates.example.com/v1/namespaces/shop/stores/shop-db") => json(
             200,
             json!({"apiVersion": "v1", "kind": "Status", "status": "Success", "metadata": {}}),
@@ -636,6 +797,7 @@ impl Ui {
             url: url.clone(),
             objects: objects(),
             reviews: std::sync::Mutex::default(),
+            layout_writes: std::sync::Mutex::default(),
         });
         let routes = axum::Router::new()
             .fallback(cluster)
@@ -658,6 +820,7 @@ impl Ui {
                 scopes: vec!["openid".into()],
             },
             session_key: None,
+            scripts: Vec::new(),
         };
         let app = Arc::new(App {
             provider: Provider::new(config.oidc.clone(), config.redirect_uri())
@@ -858,6 +1021,21 @@ async fn me_says_whether_the_person_may_create_templates() {
         asked.contains(&"alice create resourcetemplates".to_owned()),
         "a review of creating templates: {asked:?}"
     );
+}
+
+#[tokio::test]
+async fn me_says_the_version_the_binary_was_built_as() {
+    // A build that names a commit is that commit; one that names none, or
+    // an empty one, is its release's version.
+    let commit = "325007346f9f20a1479a4ba2d7a3d9ca18b9b71d";
+    assert_eq!(super::auth::built(Some(commit), "1.4.0"), commit);
+    assert_eq!(super::auth::built(Some(""), "1.4.0"), "1.4.0");
+    assert_eq!(super::auth::built(None, "1.4.0"), "1.4.0");
+
+    let ui = Ui::start().await;
+    let reply = ui.send(&Method::GET, "/api/me", Some("alice"), None).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json()["version"], super::auth::VERSION);
 }
 
 #[tokio::test]
@@ -1090,6 +1268,44 @@ async fn every_answer_of_the_api_matches_the_document() {
             );
         }
     }
+    for (query, status) in [
+        (
+            "namespace=shop&group=apps&kind=Deployment&name=shop-db",
+            StatusCode::OK,
+        ),
+        (
+            "namespace=shop&kind=Secret&name=shop-db-binding",
+            StatusCode::OK,
+        ),
+        (
+            "namespace=shop&group=apps&kind=Deployment&name=hidden",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "namespace=shop&group=apps&kind=Gadget&name=shop-db",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "namespace=shop&group=nowhere.example.com&kind=Gadget&name=x",
+            StatusCode::NOT_FOUND,
+        ),
+        ("namespace=shop&kind=Secret", StatusCode::BAD_REQUEST),
+    ] {
+        let reply = ui
+            .send(&get, &format!("/api/object?{query}"), Some("alice"), None)
+            .await;
+        let reply = check(&get, "/api/object", reply, status);
+        if query.contains("shop-db-binding") {
+            let text = String::from_utf8_lossy(&reply.body).into_owned();
+            assert!(!text.contains("aHVudGVyMg"), "a Secret's value: {text}");
+            assert_eq!(reply.json()["live"]["data"]["password"], "••••");
+        } else if status == StatusCode::OK {
+            let object = reply.json();
+            assert_eq!(object["applied"]["spec"], json!({"replicas": 2}));
+            assert_eq!(object["live"]["spec"]["paused"], false);
+            assert!(object["live"]["metadata"].get("managedFields").is_none());
+        }
+    }
     let reply = ui
         .get_until("/api/search", "alice", |s| {
             s["instances"].as_array().is_some_and(|i| i.len() == 4)
@@ -1211,6 +1427,11 @@ async fn every_answer_of_the_api_matches_the_document() {
     ] {
         let reply = ui.send_json(&patch, path, "alice", &body).await;
         let reply = check(&patch, path, reply, status);
+        if status == StatusCode::OK {
+            // The generation the write left, which the changes made after
+            // it are made against.
+            assert_eq!(reply.json()["generation"], 2);
+        }
         if status == StatusCode::CONFLICT {
             assert!(
                 reply.json()["message"]
@@ -1267,7 +1488,7 @@ async fn every_answer_of_the_api_matches_the_document() {
         reply,
         StatusCode::NOT_FOUND,
     );
-    assert_eq!(checked, 53);
+    assert_eq!(checked, 59);
 }
 
 #[tokio::test]
@@ -1348,8 +1569,11 @@ async fn every_message_of_the_websocket_matches_the_document() {
     assert_eq!(status, StatusCode::SWITCHING_PROTOCOLS);
     let mut socket = socket.expect("the websocket opens");
     let update = json!({"$ref": "#/components/schemas/Update"});
-    let mut kinds = Vec::new();
-    while kinds.len() < 3 {
+    // Each is sent as soon as it is ready, so in no set order, and the
+    // instances may come twice: the namespace's own, then all of them.
+    let every = ["catalog", "instances", "panel", "projects"];
+    let mut kinds = std::collections::BTreeSet::new();
+    while kinds.len() < every.len() {
         let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
             .await
             .expect("a message in time")
@@ -1364,9 +1588,10 @@ async fn every_message_of_the_websocket_matches_the_document() {
             errors.is_empty(),
             "a message does not match the document: {errors:#?}\n{message}"
         );
-        kinds.push(message["type"].as_str().unwrap_or_default().to_owned());
+        let kind = message["type"].as_str().unwrap_or_default().to_owned();
+        assert!(every.contains(&kind.as_str()), "an unexpected {kind}");
+        kinds.insert(kind);
     }
-    assert_eq!(kinds, ["catalog", "instances", "panel"]);
 }
 
 #[tokio::test]
@@ -1500,4 +1725,305 @@ async fn the_search_offers_the_templates_and_instances_the_person_may_list() {
     assert_eq!(bob["templates"], json!([]));
     assert!(bob["templatesDenied"].is_string());
     assert_eq!(bob["instances"], json!([]));
+}
+
+#[tokio::test]
+async fn the_projects_are_those_the_person_may_read() {
+    let doc = document();
+    let ui = Ui::start().await;
+    let get = Method::GET;
+    let names = |projects: &Value| -> Vec<String> {
+        projects["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| p["name"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    // Alice may list projects: both, by name, each with its environments
+    // in order and what it orphaned, which she may delete.
+    let reply = ui
+        .get_until("/api/projects", "alice", |p| names(p).len() == 2)
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    conforms(&doc, &get, "/api/projects", &reply);
+    let alice = reply.json();
+    assert_eq!(names(&alice), ["books", "shop"]);
+    let shop = &alice["projects"][1];
+    assert_eq!(
+        shop["environments"],
+        json!([
+            {"name": "dev", "namespace": "shop-dev", "ready": true},
+            {"name": "prod", "namespace": "shop-prod", "ready": true},
+        ])
+    );
+    assert_eq!(
+        shop["orphaned"],
+        json!([{"name": "staging", "namespace": "shop-staging",
+                "delete": {"allowed": true, "permission": "delete namespaces/shop-staging"}}])
+    );
+    // books has not been reported on: its environment is not ready yet.
+    assert_eq!(alice["projects"][0]["environments"][0]["ready"], false);
+
+    // Frank may get shop alone: shop, after asking per project, without
+    // the right to delete its orphaned namespace.
+    let reply = ui.send(&get, "/api/projects", Some("frank"), None).await;
+    let frank = reply.json();
+    assert_eq!(names(&frank), ["shop"]);
+    assert_eq!(
+        frank["projects"][0]["orphaned"][0]["delete"]["allowed"],
+        false
+    );
+    let asked: BTreeSet<String> = ui
+        .cluster
+        .reviews
+        .lock()
+        .expect("the reviews")
+        .iter()
+        .filter(|[user, _, resource, _]| user == "frank" && resource == "projects")
+        .map(|[_, verb, _, _]| verb.clone())
+        .collect();
+    assert_eq!(asked, BTreeSet::from(["get".to_owned(), "list".to_owned()]));
+
+    // Bob may read none.
+    let reply = ui.send(&get, "/api/projects", Some("bob"), None).await;
+    assert_eq!(reply.json(), json!({"projects": []}));
+}
+
+/// The diff of two environments of a project the person reads, at first
+/// with the next environment; none for a namespace of no project they read.
+#[tokio::test]
+async fn the_diff_is_of_two_environments_of_a_project_the_person_reads() {
+    let doc = document();
+    let ui = Ui::start().await;
+    let get = Method::GET;
+    let path = "/api/diff";
+    ui.get_until("/api/projects", "alice", |p| {
+        p["projects"].as_array().is_some_and(|p| p.len() == 2)
+    })
+    .await;
+    for query in ["?namespace=shop-dev", "?namespace=shop-prod&with=shop-dev"] {
+        let reply = ui
+            .send(&get, &format!("{path}{query}"), Some("alice"), None)
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{query}");
+        conforms(&doc, &get, path, &reply);
+        let diff = reply.json();
+        assert_eq!(diff["project"], "shop");
+        assert_eq!(diff["instances"], json!([]));
+    }
+    let reply = ui
+        .send(
+            &get,
+            &format!("{path}?namespace=shop-dev"),
+            Some("alice"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (reply.json()["from"].clone(), reply.json()["with"].clone()),
+        (
+            json!({"environment": "dev", "namespace": "shop-dev"}),
+            json!({"environment": "prod", "namespace": "shop-prod"})
+        )
+    );
+    // A project Bob may not read, a namespace of no project, an
+    // environment compared with itself, and one with no other.
+    for (user, query) in [
+        ("bob", "?namespace=shop-dev"),
+        ("alice", "?namespace=shop"),
+        ("alice", "?namespace=shop-dev&with=shop-dev"),
+        ("alice", "?namespace=books-dev"),
+    ] {
+        let reply = ui
+            .send(&get, &format!("{path}{query}"), Some(user), None)
+            .await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{user} {query}");
+        conforms(&doc, &get, path, &reply);
+    }
+    for query in [
+        "?namespace=Not_A_Namespace",
+        "?namespace=shop-dev&with=No_Such",
+    ] {
+        let reply = ui
+            .send(&get, &format!("{path}{query}"), Some("alice"), None)
+            .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{query}");
+        conforms(&doc, &get, path, &reply);
+    }
+}
+
+#[tokio::test]
+async fn only_an_orphaned_environment_of_a_project_the_person_reads_is_deleted() {
+    let doc = document();
+    let ui = Ui::start().await;
+    let delete = Method::DELETE;
+    let path = "/api/environments";
+    ui.get_until("/api/projects", "alice", |p| {
+        p["projects"].as_array().is_some_and(|p| p.len() == 2)
+    })
+    .await;
+    // An environment the project still has, a namespace of no project, or
+    // an orphaned one of a project the person may not read: refused, with
+    // nothing sent to the API server.
+    for (user, namespace) in [
+        ("alice", "shop-prod"),
+        ("alice", "elsewhere"),
+        ("bob", "shop-staging"),
+    ] {
+        let reply = ui
+            .send(
+                &delete,
+                &format!("{path}?namespace={namespace}"),
+                Some(user),
+                None,
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{user} {namespace}");
+        conforms(&doc, &delete, path, &reply);
+    }
+    for query in ["", "?namespace=Not_A_Namespace"] {
+        let reply = ui
+            .send(&delete, &format!("{path}{query}"), Some("alice"), None)
+            .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{query}");
+        conforms(&doc, &delete, path, &reply);
+    }
+    let reply = ui
+        .send(
+            &delete,
+            &format!("{path}?namespace=shop-staging"),
+            Some("alice"),
+            Some("http://evil.test"),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    conforms(&doc, &delete, path, &reply);
+    // The orphaned namespace of a project she reads: deleted, as her.
+    let reply = ui
+        .send(
+            &delete,
+            &format!("{path}?namespace=shop-staging"),
+            Some("alice"),
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    conforms(&doc, &delete, path, &reply);
+    assert_eq!(
+        reply.json(),
+        json!({"project": "shop", "environment": "staging", "namespace": "shop-staging"})
+    );
+}
+
+#[tokio::test]
+async fn a_save_creates_the_layout_where_there_is_none_and_patches_it_where_there_is_one() {
+    let doc = document();
+    let ui = Ui::start().await;
+    let put = Method::PUT;
+    let path = "/api/layout";
+    // The cache holds billing's layout, and shop has none.
+    let billing = ui
+        .get_until("/api/instances?namespace=billing", "alice", |i| {
+            i["layout"]["save"]["permission"]
+                .as_str()
+                .is_some_and(|p| p.starts_with("patch"))
+                && i["canvas"]["nodes"]
+                    .as_array()
+                    .is_some_and(|n| !n.is_empty())
+        })
+        .await
+        .json();
+    let shop = ui
+        .get_until("/api/instances?namespace=shop", "gina", |i| {
+            i["instances"].as_array().is_some_and(|i| i.len() == 3)
+        })
+        .await
+        .json();
+    // What each is asked is what the save will do: gina, who may create
+    // ConfigMaps but not patch them, may save where there is none, and
+    // not where there is one.
+    assert_eq!(
+        shop["layout"]["save"],
+        json!({"allowed": true, "permission": "create configmaps in shop"})
+    );
+    let gina_billing = ui
+        .send(
+            &Method::GET,
+            "/api/instances?namespace=billing",
+            Some("gina"),
+            None,
+        )
+        .await
+        .json();
+    assert_eq!(
+        gina_billing["layout"]["save"],
+        json!({"allowed": false, "permission": "patch configmaps/appbahn-canvas-layout in billing"})
+    );
+    let node = |instances: &Value, name: &str| {
+        instances["canvas"]["nodes"]
+            .as_array()
+            .and_then(|n| {
+                n.iter().find(|n| {
+                    n["id"]
+                        .as_str()
+                        .is_some_and(|id| id.ends_with(&format!("/{name}")))
+                })
+            })
+            .and_then(|n| n["id"].as_str())
+            .unwrap_or_else(|| panic!("no node {name} in {instances}"))
+            .to_owned()
+    };
+    let shop_db = node(&shop, "shop-db");
+    let billing_db = node(&billing, "billing-db");
+    let writes = || ui.cluster.layout_writes.lock().expect("the writes").clone();
+    let shop_map = "/api/v1/namespaces/shop/configmaps";
+
+    // Where there is none: created at once, and never patched, which the
+    // API server would refuse her before it looks whether one exists.
+    let reply = ui
+        .send_json(
+            &put,
+            path,
+            "gina",
+            &json!({"namespace": "shop", "positions": {&shop_db: {"x": 40, "y": 60}}}),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    conforms(&doc, &put, path, &reply);
+    assert_eq!(writes(), vec![format!("POST {shop_map}")]);
+
+    // Someone else created it meanwhile: the creation conflicts, and the
+    // save patches it.
+    let reply = ui
+        .send_json(
+            &put,
+            path,
+            "alice",
+            &json!({"namespace": "shop", "positions": {&shop_db: {"x": 409, "y": 0}}}),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        writes()[1..],
+        [
+            format!("POST {shop_map}"),
+            format!("PATCH {shop_map}/appbahn-canvas-layout"),
+        ]
+    );
+
+    // Where there is one: patched, and not created.
+    let reply = ui
+        .send_json(
+            &put,
+            path,
+            "alice",
+            &json!({"namespace": "billing", "positions": {&billing_db: {"x": 0, "y": 0}}}),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        writes()[3..],
+        ["PATCH /api/v1/namespaces/billing/configmaps/appbahn-canvas-layout".to_owned()]
+    );
 }

@@ -57,6 +57,20 @@ skip = [
   { crate = "syn@2.0.119", reason = "most proc macros use syn 2; kube-runtime's darling and educe use syn 3" },
   { crate = "tower-http@0.6.11", reason = "the ci tool's registry client, oci-client, uses reqwest 0.13, which uses tower-http 0.6; the UI uses 0.7" },
 ]
+# Which of the workspace's crates may use which: a crate listed here is
+# allowed only as a direct dependency of its `wrappers`, development
+# dependencies included. A crate that takes a new one adds its name to that
+# crate's `wrappers`, where the review sees the layering change.
+deny = [
+  { crate = "appbahn-api", wrappers = ["appbahn", "appbahn-controller", "appbahn-template", "appbahn-ui"], reason = "the kinds: the engine below them knows nothing of AppBahn" },
+  { crate = "cel-core-nodeve", wrappers = ["appbahn-cel"], reason = "the vendored CEL library is used only through the engine that wraps it" },
+  { crate = "appbahn-cel", wrappers = ["appbahn-cel-wasm", "appbahn-template"], reason = "expressions are evaluated by the renderer and by the browser's module only" },
+  { crate = "appbahn-template", wrappers = ["appbahn", "appbahn-controller"], reason = "the UI backend renders nothing: it reads what the controller wrote" },
+  { crate = "appbahn-controller", wrappers = ["appbahn"], reason = "only the binary starts the controller" },
+  { crate = "appbahn-ui", wrappers = ["appbahn"], reason = "only the binary starts the UI backend" },
+  { crate = "results-cache", wrappers = ["ci"], reason = "a tool of the pipeline: no crate of the product uses it" },
+  { crate = "status", wrappers = ["ci"], reason = "a tool of the pipeline: no crate of the product uses it" },
+]
 # sha2 0.11 and the digest, block-buffer, crypto-common and cpufeatures it
 # uses, beside their older versions.
 skip-tree = [

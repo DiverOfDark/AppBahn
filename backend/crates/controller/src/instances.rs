@@ -57,22 +57,22 @@
 //! no more: a manifest removed from the template, an item removed from a
 //! `forEach` list, or an object renamed.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use appbahn_api::{
-    ACCEPTED, CLAIMS_FINALIZER, ClaimEntry, Consumer, Contract, DATA_PROTECTED, DELETE,
-    DEPENDENCIES_READY, DependencyStatus, IN_USE_FINALIZER, InstanceRef, MANAGED_BY, MANAGER,
-    OutputStatus, PARAMETERS_LABEL, READY, RENDERED, REQUIREMENTS_MET, RETAIN, RenderedObject,
-    RequiredCrd, ResourceRef, ResourceTemplate, ResourceTemplateSpec, TEMPLATE_LABEL,
+    CLAIMS_FINALIZER, ClaimEntry, Consumer, Contract, DATA_PROTECTED, DELETE, DEPENDENCIES_READY,
+    DependencyStatus, IN_USE_FINALIZER, InstanceRef, MANAGED_BY, MANAGER, OutputStatus,
+    PARAMETERS_LABEL, READY, RENDERED, REQUIREMENTS_MET, RETAIN, RenderedObject, RequiredCrd,
+    ResourceClaim, ResourceRef, ResourceTemplate, ResourceTemplateSpec, TEMPLATE_LABEL,
     VOLUMES_FINALIZER, VolumeStatus,
 };
 use appbahn_template::parameters::{ParametersSecret, Unfilled};
 use appbahn_template::tenancy::Tenancy;
 use appbahn_template::{
-    MAX_SECRETS, Problem, Read, Rendered, Renderer, Secrets, Unread, adopt, names, objects,
-    secret_outputs, slots, with_secrets,
+    Applied, MAX_SECRETS, Problem, Rendered, Renderer, Secrets, Unread, adopt, names, objects,
+    secret_outputs, slots,
 };
 use futures::StreamExt;
 use k8s_openapi::ByteString;
@@ -92,9 +92,12 @@ use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
 use crate::apply::{Applier, Refusal, gvk};
-use crate::dependencies::{self, Resolution};
+use crate::dependencies::{self, Blocked, Resolution};
+use crate::fanout::Fanout;
 use crate::requirements::{self, Installed};
+use crate::secrets::{Reads, SecretReader};
 use crate::sharing::{self, Lists};
+use crate::status::{State, accepted};
 use crate::watching::Failures;
 use crate::{retry, volumes};
 
@@ -166,7 +169,17 @@ struct Shared {
     /// Instances of any kind to reconcile: each kind's reconciler takes
     /// its own.
     wake: broadcast::Sender<ObjectRef<DynamicObject>>,
+    /// The Secrets of the cluster, as their metadata: one watch for every
+    /// kind's reconciler.
+    secrets: Fanout<PartialObjectMeta<Secret>>,
+    /// The objects AppBahn rendered, by their kind's API version and kind:
+    /// one watch of each kind rendered, from when a reconciler first needs
+    /// it until none does.
+    rendered: Mutex<HashMap<(String, String), Weak<RenderedWatch>>>,
 }
+
+/// The watch of one kind's objects that AppBahn rendered.
+type RenderedWatch = Fanout<PartialObjectMeta<DynamicObject>>;
 
 /// A template's renderer and its tenancy's, and the uid and generation of
 /// the template they were compiled from.
@@ -218,12 +231,22 @@ impl Kinds {
         Kinds {
             shared: Arc::new(Shared {
                 applier: Applier::new(client.clone()),
-                client,
                 templates,
                 contracts,
                 installed,
                 renderers: Mutex::new(HashMap::new()),
                 wake: broadcast::channel(1024).0,
+                secrets: Fanout::start(
+                    "watching Secrets",
+                    watcher(
+                        Api::<PartialObjectMeta<Secret>>::all(client.clone()),
+                        watcher::Config::default(),
+                    )
+                    .default_backoff()
+                    .touched_objects(),
+                ),
+                rendered: Mutex::new(HashMap::new()),
+                client,
             }),
             running: Mutex::new(HashMap::new()),
         }
@@ -372,43 +395,31 @@ async fn controller(
             .with_config(Config::default().debounce(DEBOUNCE))
             .reconcile_all_on(again);
     // A Secret an instance read with `secret()` that it does not own, such
-    // as an operator's, reconciles the instances that read it.
+    // as an operator's, reconciles the instances that read it; an
+    // instance's parameters Secret, found by its label and mapped to the
+    // instance by name, reconciles that instance.
     let reads = ctx.reads.clone();
-    let secrets = watcher(
-        Api::<PartialObjectMeta<Secret>>::all(ctx.shared.client.clone()),
-        watcher::Config::default(),
-    )
-    .touched_objects()
-    .filter_map(|secret| std::future::ready(secret.ok()))
-    .flat_map(move |secret| {
-        let readers = reads.readers(&secret.namespace().unwrap_or_default(), &secret.name_any());
-        futures::stream::iter(readers)
-    });
-    controller = controller.reconcile_on(secrets);
-    // An instance's parameters Secret reconciles it: found by the label, so
-    // the watch holds no other Secret, and mapped to the instance by name.
     let instances = controller.store();
     let (kind, resource) = (ctx.resource.kind.clone(), ctx.resource.clone());
-    let parameters = watcher(
-        Api::<PartialObjectMeta<Secret>>::all(ctx.shared.client.clone()),
-        watcher::Config::default().labels(&format!("{PARAMETERS_LABEL}=true")),
-    )
-    .touched_objects()
-    .filter_map(|secret| std::future::ready(secret.ok()))
-    .flat_map(move |secret| {
+    let secrets = ctx.shared.secrets.subscribe().flat_map(move |secret| {
         let namespace = secret.namespace();
         let name = secret.name_any();
-        let owners: Vec<_> = instances
-            .state()
-            .iter()
-            .filter(|i| {
-                i.namespace() == namespace && names::parameters_secret(&i.name_any(), &kind) == name
-            })
-            .map(|i| ObjectRef::from_obj_with(&**i, resource.clone()))
-            .collect();
+        let mut owners = reads.readers(namespace.as_deref().unwrap_or_default(), &name);
+        if secret.labels().get(PARAMETERS_LABEL).map(String::as_str) == Some("true") {
+            owners.extend(
+                instances
+                    .state()
+                    .iter()
+                    .filter(|i| {
+                        i.namespace() == namespace
+                            && names::parameters_secret(&i.name_any(), &kind) == name
+                    })
+                    .map(|i| ObjectRef::from_obj_with(&**i, resource.clone())),
+            );
+        }
         futures::stream::iter(owners)
     });
-    controller = controller.reconcile_on(parameters);
+    controller = controller.reconcile_on(secrets);
     // An instance another one's reconcile wakes: a user of a resource whose
     // status changed, or a resource that fills a slot.
     let resource = ctx.resource.clone();
@@ -423,7 +434,6 @@ async fn controller(
     })
     .filter(move |instance| std::future::ready(instance.dyntype == resource));
     controller = controller.reconcile_on(woken);
-    let labelled = watcher::Config::default().labels(&format!("{TEMPLATE_LABEL}={}", ctx.template));
     let mut unserved = Vec::new();
     for gvk in ctx
         .rendered
@@ -432,8 +442,26 @@ async fn controller(
     {
         match ctx.shared.applier.resolve(&gvk).await {
             Ok(Some((resource, _))) => {
-                let objects = Api::<DynamicObject>::all_with(ctx.shared.client.clone(), &resource);
-                controller = controller.owns_with(objects, resource, labelled.clone());
+                // What the instances of this template rendered reconciles
+                // the instance that owns it.
+                let template = ctx.template.clone();
+                let owner = ctx.resource.clone();
+                let owners = ctx.shared.rendered(&resource).flat_map(move |object| {
+                    let owners: Vec<_> = if object.labels().get(TEMPLATE_LABEL) == Some(&template) {
+                        let namespace = object.namespace();
+                        object
+                            .owner_references()
+                            .iter()
+                            .filter_map(|o| {
+                                ObjectRef::from_owner_ref(namespace.as_deref(), o, owner.clone())
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    futures::stream::iter(owners)
+                });
+                controller = controller.reconcile_on(owners);
             }
             Ok(None) => unserved.push(gvk),
             Err(error) => {
@@ -548,7 +576,7 @@ async fn release_orphan(client: &Client, crd: &CustomResourceDefinition) -> Resu
         let namespace = instance.namespace().unwrap_or_default();
         tracing::info!(kind = %names.kind, %namespace, instance = %instance.name_any(), "no template generates its kind; releasing it");
         let api = Api::namespaced_with(client.clone(), &namespace, &resource);
-        dependencies::set_finalizers(
+        crate::set_finalizers(
             &api,
             instance,
             &[(IN_USE_FINALIZER, false), (VOLUMES_FINALIZER, false)],
@@ -682,28 +710,6 @@ fn retry_after(error: &Error) -> Duration {
     }
 }
 
-/// A condition as the instance's status holds it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct State {
-    pub(crate) status: &'static str,
-    pub(crate) reason: &'static str,
-    pub(crate) message: String,
-}
-
-impl State {
-    pub(crate) fn new(
-        status: &'static str,
-        reason: &'static str,
-        message: impl Into<String>,
-    ) -> State {
-        State {
-            status,
-            reason,
-            message: message.into(),
-        }
-    }
-}
-
 async fn reconcile(instance: Arc<DynamicObject>, ctx: Arc<Context>) -> Result<Action, Error> {
     let Some(template) = ctx.shared.templates.get(&ObjectRef::new(&ctx.template)) else {
         return Ok(Action::await_change());
@@ -746,31 +752,167 @@ async fn reconcile(instance: Arc<DynamicObject>, ctx: Arc<Context>) -> Result<Ac
         .any(|e| e.elsewhere(&namespace).is_some())
         || !claims_of(&instance).is_empty();
     if claims_elsewhere && !instance.finalizers().iter().any(|f| f == CLAIMS_FINALIZER) {
-        dependencies::set_finalizers(&api, &instance, &[(CLAIMS_FINALIZER, true)]).await?;
+        crate::set_finalizers(&api, &instance, &[(CLAIMS_FINALIZER, true)]).await?;
         return Ok(Action::await_change());
     }
     let reading = ObjectRef::from_obj_with(&instance, ctx.resource.clone());
     ctx.reads.forget(&reading);
+    let inputs = inputs(
+        &ctx,
+        &template,
+        (&renderer, tenancy.as_deref()),
+        (&instance, &value),
+        &reading,
+    )
+    .await?;
+    let resolution = &inputs.resolution;
+    let outcome = match (inputs.unmet, &inputs.filled) {
+        (Some(why), _) => unmet(&inputs.requirements, why, &instance),
+        (None, Err(refused)) => not_rendered(refused.clone(), &instance),
+        (None, Ok(filled)) => {
+            render_and_apply(
+                &ctx,
+                &api,
+                &template.spec,
+                &renderer,
+                &instance,
+                (filled, &resolution.deps),
+                &inputs.lists,
+            )
+            .await?
+        }
+    };
+    let rendering = inputs.unmet.is_none() && inputs.filled.is_ok();
+    let left = if rendering && outcome.rendered.status != "True" {
+        crd_left(&ctx, &template.spec.required_crds).await?
+    } else {
+        None
+    };
+    let missing_crd = inputs.missing_crd || left.is_some();
+    let requirements = left.unwrap_or_else(|| inputs.requirements.clone());
+    let outcome = if missing_crd && rendering {
+        // What this reconcile listed before it was refused stays listed, so
+        // an object it did apply is still the instance's to delete.
+        let listed = outcome.listed;
+        Outcome {
+            objects: listed.clone(),
+            listed,
+            ..unmet(&requirements, reason::REQUIREMENTS_NOT_MET, &instance)
+        }
+    } else {
+        outcome
+    };
+    let served = match &tenancy {
+        Some(tenancy) if outcome.rendered.status == "True" => {
+            let serving = sharing::Serving {
+                client: &ctx.shared.client,
+                applier: &ctx.shared.applier,
+                reads: &ctx.reads,
+                reading: reading.clone(),
+                template: &ctx.template,
+                tenancy,
+                instance: inputs.filled.as_ref().unwrap_or(&value),
+                deps: &resolution.deps,
+                observed: &outcome.observed,
+                applied: &outcome.applied,
+            };
+            sharing::serve(&serving, &inputs.claims, &inputs.problems).await?
+        }
+        _ => sharing::Served::default(),
+    };
+    let held = hold(
+        &ctx,
+        &api,
+        &template,
+        (&instance, &value),
+        &outcome.objects,
+        resolution
+            .statuses
+            .as_ref()
+            .map(|s| claims_elsewhere || s.iter().any(|d| d.claim.is_some())),
+    )
+    .await?;
+    // A change to the instance's objects reconciles it, and so does a
+    // required CRD installed or removed, or a change to what fills its
+    // slots. What else keeps an instance from being rendered, such as
+    // another owner's object of the same name or a refusal, sends no event,
+    // so it is tried again soon.
+    let settled = (missing_crd || outcome.rendered.status == "True")
+        && !served.pending
+        && !resolution.pending;
+    let before = filled_with(&instance);
+    let changed = report(
+        &api,
+        &template,
+        &instance,
+        &requirements,
+        outcome,
+        resolution,
+        &Extra {
+            used_by: held.used_by.as_deref(),
+            storage: held.storage,
+            claims: tenancy
+                .as_ref()
+                .map(|_| sharing::entries(&inputs.claims, &served.ready)),
+        },
+    )
+    .await?;
+    let used_by = held.used_by.as_deref().filter(|_| changed);
+    wake_others(&ctx, &namespace, &before, resolution, used_by, &served);
+    Ok(Action::requeue(if settled { RESYNC } else { retry() }))
+}
+
+/// What an instance renders from, read before it renders, and what keeps it
+/// from rendering.
+struct Inputs {
+    /// Whether a CRD the template requires is missing.
+    missing_crd: bool,
+    /// The `RequirementsMet` condition.
+    requirements: State,
+    /// The reason nothing renders, while something keeps the instance from
+    /// rendering: a missing CRD, an `adopt` its template cannot restore
+    /// from, or a slot that blocks it.
+    unmet: Option<&'static str>,
+    /// What fills the instance's slots; nothing while a CRD is missing or
+    /// `adopt` is refused.
+    resolution: Resolution,
+    /// The claims on the instance, of a template with a tenancy.
+    claims: Vec<ResourceClaim>,
+    /// The lists the claims give the instance's objects.
+    lists: Lists,
+    /// The claims whose entries did not render, and why.
+    problems: BTreeMap<String, String>,
+    /// The instance as its template reads it: with the values of its secret
+    /// parameters, from its parameters Secret; or why it has them not.
+    filled: Result<Value, State>,
+}
+
+/// Reads what the instance renders from: whether its requirements are met,
+/// what fills its slots, the claims on it and its secret parameters. Each
+/// is read only while nothing before it keeps the instance from rendering.
+async fn inputs(
+    ctx: &Context,
+    template: &ResourceTemplate,
+    (renderer, tenancy): (&Renderer, Option<&Tenancy>),
+    (instance, value): (&DynamicObject, &Value),
+    reading: &ObjectRef<DynamicObject>,
+) -> Result<Inputs, Error> {
+    let namespace = instance.namespace().unwrap_or_default();
     let required = &template.spec.required_crds;
     let missing = ctx.shared.installed.missing(required);
+    let missing_crd = !missing.is_empty();
     let (status, reason, message) = requirements::condition(required, &missing);
-    let mut requirements = State::new(status, reason, message);
-    // `adopt` counts until the instance first renders: afterwards its data
-    // is its own.
-    let never_rendered = RenderedObject::from_status(&instance.data["status"]).is_empty();
-    let adopt_refused = never_rendered
-        .then(|| adopt::refusal(&template.spec, &value))
-        .flatten();
-    let resolution = if missing.is_empty() && adopt_refused.is_none() {
-        dependencies::resolve(&ctx.shared.kinds(), &template, &value).await?
+    let refusal = refused(&template.spec, value, &missing);
+    let resolution = if refusal.is_none() {
+        dependencies::resolve(&ctx.shared.kinds(), template, value).await?
     } else {
         Resolution::default()
     };
     for (secret_namespace, secret) in &resolution.secrets {
-        ctx.reads.note(secret_namespace, secret, &reading);
+        ctx.reads.note(secret_namespace, secret, reading);
     }
-    let claims = match &tenancy {
-        Some(_) if missing.is_empty() => {
+    let claims = match tenancy {
+        Some(_) if !missing_crd => {
             sharing::claims_on(
                 &ctx.shared.client,
                 &namespace,
@@ -781,66 +923,68 @@ async fn reconcile(instance: Arc<DynamicObject>, ctx: Arc<Context>) -> Result<Ac
         }
         _ => Vec::new(),
     };
-    let (lists, problems) = match &tenancy {
-        Some(tenancy) => sharing::aggregated(tenancy, &value, &resolution.deps, &claims),
+    let (lists, problems) = match tenancy {
+        Some(tenancy) => sharing::aggregated(tenancy, value, &resolution.deps, &claims),
         None => Default::default(),
     };
-    let spec = &template.spec;
-    // The instance as its template reads it: with the values of its secret
-    // parameters, from its parameters Secret.
-    let filled = if missing.is_empty() && adopt_refused.is_none() && resolution.blocked.is_none() {
-        secret_parameters(&ctx, &renderer, &instance, &value).await?
+    let (requirements, unmet) = match (refusal, &resolution.blocked) {
+        (Some(refused), _) if missing_crd => {
+            (State::new(status, reason, message), Some(refused.reason))
+        }
+        (Some(Blocked { reason, message }), _) => {
+            (State::new("False", reason, message), Some(reason))
+        }
+        (None, Some(blocked)) => (
+            State::new("False", blocked.reason, blocked.message.clone()),
+            Some(blocked.reason),
+        ),
+        (None, None) => (State::new(status, reason, message), None),
+    };
+    let filled = if unmet.is_none() {
+        secret_parameters(ctx, renderer, instance, value).await?
     } else {
         Ok(value.clone())
     };
-    let outcome = if !missing.is_empty() {
-        unmet(&requirements, reason::REQUIREMENTS_NOT_MET, &instance)
-    } else if let Some(message) = adopt_refused {
-        requirements = State::new("False", adopt::INVALID_ADOPT, message);
-        unmet(&requirements, adopt::INVALID_ADOPT, &instance)
-    } else if let Some(blocked) = &resolution.blocked {
-        requirements = State::new("False", blocked.reason, blocked.message.clone());
-        unmet(&requirements, blocked.reason, &instance)
-    } else {
-        match &filled {
-            Err(refused) => not_rendered(refused.clone(), &instance),
-            Ok(filled) => {
-                render_and_apply(
-                    &ctx,
-                    &api,
-                    &template.spec,
-                    &renderer,
-                    &instance,
-                    (filled, &resolution.deps),
-                    &lists,
-                )
-                .await?
-            }
-        }
-    };
-    let mut served = sharing::Served::default();
-    if let Some(tenancy) = &tenancy
-        && outcome.rendered.status == "True"
-    {
-        let serving = sharing::Serving {
-            client: &ctx.shared.client,
-            applier: &ctx.shared.applier,
-            reads: &ctx.reads,
-            reading: reading.clone(),
-            template: &ctx.template,
-            tenancy,
-            instance: filled.as_ref().unwrap_or(&value),
-            deps: &resolution.deps,
-            observed: &outcome.observed,
-            owners: &outcome.owners,
-            rendered: &outcome.secrets,
-        };
-        served = sharing::serve(&serving, &claims, &problems).await?;
-    }
+    Ok(Inputs {
+        missing_crd,
+        requirements,
+        unmet,
+        resolution,
+        claims,
+        lists,
+        problems,
+        filled,
+    })
+}
+
+/// What holds an instance's data and its users, as its status says it.
+struct Held {
+    /// The instance's volumes and whether deleting it keeps their data, of
+    /// a stateful template or a deletion policy of `Retain`.
+    storage: Option<(Vec<VolumeStatus>, volumes::Protection)>,
+    /// The resources that use the instance, of a template that provides a
+    /// contract.
+    used_by: Option<Vec<Consumer>>,
+}
+
+/// Keeps the volumes of an instance that retains its data, finds the
+/// resources that use it, and sets the finalizers that follow: for its
+/// volumes, for its users, and, once its slots are resolved, `claims`:
+/// whether it has claims in other namespaces.
+async fn hold(
+    ctx: &Context,
+    api: &Api<DynamicObject>,
+    template: &ResourceTemplate,
+    (instance, value): (&DynamicObject, &Value),
+    objects: &[RenderedObject],
+    claims: Option<bool>,
+) -> Result<Held, Error> {
+    let spec = &template.spec;
+    let namespace = instance.namespace().unwrap_or_default();
     let mut finalizers = Vec::new();
-    let policy = volumes::policy(spec, &value);
+    let policy = volumes::policy(spec, value);
     let storage = if spec.stateful() || policy == RETAIN {
-        let found = volumes::claims(&ctx.shared.client, &namespace, &outcome.objects).await?;
+        let found = volumes::claims(&ctx.shared.client, &namespace, objects).await?;
         if policy == RETAIN {
             let origin = format!("{namespace}/{}/{}", ctx.resource.kind, instance.name_any());
             volumes::retain(&ctx.shared.client, &found, &origin).await?;
@@ -851,7 +995,7 @@ async fn reconcile(instance: Arc<DynamicObject>, ctx: Arc<Context>) -> Result<Ac
         ));
         Some((
             volumes::statuses(&found),
-            volumes::protection(spec, policy, adopt::backed_up(spec, &value)),
+            volumes::protection(spec, policy, adopt::backed_up(spec, value)),
         ))
     } else {
         None
@@ -860,65 +1004,47 @@ async fn reconcile(instance: Arc<DynamicObject>, ctx: Arc<Context>) -> Result<Ac
         None
     } else {
         let used_by =
-            dependencies::consumers(&ctx.shared.kinds(), &template, &instance, None).await?;
+            dependencies::consumers(&ctx.shared.kinds(), template, instance, None).await?;
         finalizers.push((IN_USE_FINALIZER, !used_by.is_empty()));
         Some(used_by)
     };
-    if let Some(statuses) = &resolution.statuses {
-        let claimed = statuses.iter().any(|d| d.claim.is_some());
-        finalizers.push((CLAIMS_FINALIZER, claims_elsewhere || claimed));
-    }
-    dependencies::set_finalizers(&api, &instance, &finalizers).await?;
-    // A change to the instance's objects reconciles it, and so does a
-    // required CRD installed or removed, or a change to what fills its
-    // slots. What else keeps an instance from being rendered, such as
-    // another owner's object of the same name or a refusal, sends no event,
-    // so it is tried again soon.
-    let settled = (!missing.is_empty() || outcome.rendered.status == "True")
-        && !served.pending
-        && !resolution.pending;
-    let before = filled_with(&instance);
-    let changed = report(
-        &api,
-        &template,
-        &instance,
-        &requirements,
-        outcome,
-        &resolution,
-        &Extra {
-            used_by: used_by.as_deref(),
-            storage,
-            claims: tenancy
-                .as_ref()
-                .map(|_| sharing::entries(&claims, &served.ready)),
-        },
-    )
-    .await?;
+    finalizers.extend(claims.map(|held| (CLAIMS_FINALIZER, held)));
+    crate::set_finalizers(api, instance, &finalizers).await?;
+    Ok(Held { storage, used_by })
+}
+
+/// Reconciles the resources a reconcile of an instance in `namespace`
+/// changed something for: those that fill its slots, when they are others
+/// than `before`; `used_by`, its users, when its status changed; the
+/// consumers whose claims' status changed; and the resources a claim was
+/// made on.
+fn wake_others(
+    ctx: &Context,
+    namespace: &str,
+    before: &BTreeSet<(String, String, String)>,
+    resolution: &Resolution,
+    used_by: Option<&[Consumer]>,
+    served: &sharing::Served,
+) {
+    let within = |other: &Option<String>| other.clone().unwrap_or_else(|| namespace.to_owned());
     if let Some(statuses) = &resolution.statuses {
         let after: BTreeSet<_> = statuses
             .iter()
-            .map(|d| {
-                let ns = d.namespace.clone().unwrap_or_else(|| namespace.clone());
-                (ns, d.kind.clone(), d.name.clone())
-            })
+            .map(|d| (within(&d.namespace), d.kind.clone(), d.name.clone()))
             .collect();
-        if after != before {
+        if after != *before {
             ctx.shared.wake(before.union(&after));
         }
     }
-    if changed && let Some(used_by) = &used_by {
+    if let Some(used_by) = used_by {
         let users: BTreeSet<_> = used_by
             .iter()
-            .map(|c| {
-                let ns = c.namespace.clone().unwrap_or_else(|| namespace.clone());
-                (ns, c.kind.clone(), c.name.clone())
-            })
+            .map(|c| (within(&c.namespace), c.kind.clone(), c.name.clone()))
             .collect();
         ctx.shared.wake(users.iter());
     }
     ctx.shared.wake(served.changed.iter());
     ctx.shared.wake(resolution.claimed.iter());
-    Ok(Action::requeue(if settled { RESYNC } else { retry() }))
 }
 
 /// The resources the instance's status lists as filling its slots, as
@@ -1043,7 +1169,7 @@ async fn release(
             .collect();
         volumes::purge(&ctx.shared.client, &pvs).await?;
     }
-    dependencies::set_finalizers(
+    crate::set_finalizers(
         &api,
         instance,
         &[
@@ -1104,18 +1230,33 @@ async fn in_use(
         None => conditions.push(ready),
     }
     let patch = json!({"status": {"conditions": conditions, "usedBy": used_by}});
-    match api
-        .patch_status(
+    crate::written(
+        api.patch_status(
             &instance.name_any(),
             &PatchParams::default(),
             &Patch::Merge(&patch),
         )
-        .await
-    {
-        Ok(_) => Ok(()),
-        Err(kube::Error::Api(s)) if s.code == 404 => Ok(()),
-        Err(e) => Err(e),
+        .await,
+    )
+}
+
+/// The `RequirementsMet` condition of an instance that could not apply an
+/// object, when the API server has a CRD of `required` no more, or is
+/// deleting it; `None` while it serves them all. The API server takes no
+/// object of a CRD it is deleting, and deletes the ones it has, before the
+/// watch of the CRDs says so: such an instance waits for the CRD, with the
+/// objects its status lists kept as they are.
+async fn crd_left(ctx: &Context, required: &[RequiredCrd]) -> Result<Option<State>, Error> {
+    if required.is_empty() {
+        return Ok(None);
     }
+    let installed = &ctx.shared.installed;
+    let missing = installed.missing_now(&ctx.shared.client, required).await?;
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    let (status, reason, message) = requirements::condition(required, &missing);
+    Ok(Some(State::new(status, reason, message)))
 }
 
 /// The outcome of an instance whose requirements are not met, as
@@ -1123,12 +1264,47 @@ async fn in_use(
 /// or a slot that waits: nothing rendered, for the reason `why`, and the
 /// objects its status lists kept as they are.
 fn unmet(requirements: &State, why: &'static str, instance: &DynamicObject) -> Outcome {
-    let waiting = format!("nothing is rendered while {}", requirements.message);
+    let waiting = nothing_rendered(&requirements.message);
     kept(
         State::new("False", why, waiting.clone()),
         State::new("False", why, waiting),
         instance,
     )
+}
+
+/// What keeps an instance, `value` as JSON, from rendering before what
+/// fills its slots is read: a CRD its template requires that `missing`
+/// lists, or, until it first renders, an `adopt` its template cannot restore
+/// from. Its reason is the one nothing renders for, and its message the
+/// `RequirementsMet` condition's.
+pub fn refused(
+    spec: &ResourceTemplateSpec,
+    value: &Value,
+    missing: &[&RequiredCrd],
+) -> Option<Blocked> {
+    if !missing.is_empty() {
+        let (_, _, message) = requirements::condition(&spec.required_crds, missing);
+        return Some(Blocked {
+            reason: reason::REQUIREMENTS_NOT_MET,
+            message,
+        });
+    }
+    // `adopt` counts until the instance first renders: afterwards its data
+    // is its own.
+    let never_rendered = RenderedObject::from_status(&value["status"]).is_empty();
+    let message = never_rendered
+        .then(|| adopt::refusal(spec, value))
+        .flatten()?;
+    Some(Blocked {
+        reason: adopt::INVALID_ADOPT,
+        message,
+    })
+}
+
+/// The message of the `Rendered` condition of an instance that renders
+/// nothing while `why`, its `RequirementsMet` condition's message, holds.
+pub fn nothing_rendered(why: &str) -> String {
+    format!("nothing is rendered while {why}")
 }
 
 /// The outcome of an instance that cannot render, as `rendered` says, such
@@ -1150,8 +1326,7 @@ fn kept(rendered: State, ready: State, instance: &DynamicObject) -> Outcome {
         listed,
         outputs: None,
         observed: BTreeMap::new(),
-        owners: BTreeSet::new(),
-        secrets: BTreeSet::new(),
+        applied: Applied::default(),
         conditions: None,
     }
 }
@@ -1275,7 +1450,7 @@ impl Inventory<'_> {
 /// objects the instance renders, the objects its status lists now, when
 /// they were written, its outputs and its first binding Secret, and, when
 /// they rendered, the template's own conditions; and what its claims'
-/// tenancy reads: its objects and the Secrets it may read.
+/// tenancy reads: its objects and what decides the Secrets it may read.
 struct Outcome {
     rendered: State,
     ready: State,
@@ -1284,9 +1459,8 @@ struct Outcome {
     outputs: Option<(Vec<OutputStatus>, Option<String>)>,
     /// The objects applied, by manifest id, as the API server has them.
     observed: BTreeMap<String, Value>,
-    /// The uids of the objects applied, and the Secrets rendered.
-    owners: BTreeSet<String>,
-    secrets: BTreeSet<String>,
+    /// What was applied, which decides the Secrets the tenancy may read.
+    applied: Applied,
     conditions: Option<BTreeMap<String, Reported>>,
 }
 
@@ -1336,124 +1510,6 @@ fn template_conditions(
             (type_, reported)
         })
         .collect()
-}
-
-/// The objects of one kind each instance read in its last reconcile, such
-/// as the Secrets it read with `secret()`, by their namespace and name.
-#[derive(Default)]
-pub(crate) struct Reads(Mutex<HashMap<ObjectName, HashSet<ObjectRef<DynamicObject>>>>);
-
-/// An object's namespace and name.
-type ObjectName = (String, String);
-
-impl Reads {
-    /// Forgets what `instance` read, before a reconcile reads again.
-    pub(crate) fn forget(&self, instance: &ObjectRef<DynamicObject>) {
-        let mut reads = self.0.lock().expect("the reads lock");
-        reads.retain(|_, readers| {
-            readers.remove(instance);
-            !readers.is_empty()
-        });
-    }
-
-    /// Notes that `instance` read the object `name` in `namespace`.
-    pub(crate) fn note(&self, namespace: &str, name: &str, instance: &ObjectRef<DynamicObject>) {
-        self.0
-            .lock()
-            .expect("the reads lock")
-            .entry((namespace.to_owned(), name.to_owned()))
-            .or_default()
-            .insert(instance.clone());
-    }
-
-    /// The instances that read the object `name` in `namespace`.
-    fn readers(&self, namespace: &str, name: &str) -> Vec<ObjectRef<DynamicObject>> {
-        self.0
-            .lock()
-            .expect("the reads lock")
-            .get(&(namespace.to_owned(), name.to_owned()))
-            .map(|readers| readers.iter().cloned().collect())
-            .unwrap_or_default()
-    }
-}
-
-/// The Secrets a reconcile's expressions read with `secret()`, each read
-/// once, and what decides whether one may be read.
-pub(crate) struct SecretReader<'a> {
-    pub(crate) client: &'a Client,
-    pub(crate) namespace: String,
-    /// Where the Secrets the instance reads are noted, and the instance.
-    pub(crate) reads: (&'a Reads, ObjectRef<DynamicObject>),
-    pub(crate) secrets: Secrets,
-    /// The uids of the objects the instance applied so far.
-    pub(crate) owners: BTreeSet<String>,
-    /// The names of the Secrets the instance rendered itself.
-    pub(crate) rendered: BTreeSet<String>,
-}
-
-impl SecretReader<'_> {
-    /// Runs `attempt`, a render, with the Secrets read so far, reading each
-    /// Secret it asks for.
-    pub(crate) async fn with_secrets<T>(
-        &mut self,
-        attempt: impl FnMut(&Secrets) -> Result<T, Problem>,
-    ) -> Result<Result<T, Unread>, Error> {
-        let mut secrets = std::mem::take(&mut self.secrets);
-        let this = &*self;
-        let rendered = with_secrets(&mut secrets, &self.namespace, attempt, |name| async move {
-            this.read(&name).await
-        })
-        .await;
-        self.secrets = secrets;
-        rendered
-    }
-
-    /// Notes the objects of a manifest as the API server has them.
-    pub(crate) fn applied(&mut self, lives: &Map<String, Value>) {
-        for live in lives.values() {
-            if let Some(uid) = live["metadata"]["uid"].as_str() {
-                self.owners.insert(uid.to_owned());
-            }
-            if live["apiVersion"] == "v1"
-                && live["kind"] == "Secret"
-                && let Some(name) = live["metadata"]["name"].as_str()
-            {
-                self.rendered.insert(name.to_owned());
-            }
-        }
-    }
-
-    /// Reads the Secret `name` of the instance's namespace, which an
-    /// expression named.
-    async fn read(&self, name: &str) -> Result<Read, kube::Error> {
-        let namespace = &self.namespace;
-        let (reads, instance) = &self.reads;
-        reads.note(namespace, name, instance);
-        let api = Api::<Secret>::namespaced(self.client.clone(), namespace);
-        let secret = match api.get_opt(name).await {
-            Ok(Some(secret)) => secret,
-            Ok(None) => return Ok(Read::Missing),
-            Err(kube::Error::Api(s)) if s.code == 400 || s.code == 422 => {
-                return Ok(Read::NotAllowed(format!(
-                    "the Secret {name:?}, which is not a valid name"
-                )));
-            }
-            Err(e) => return Err(e),
-        };
-        let owned = self.rendered.contains(name)
-            || secret
-                .metadata
-                .owner_references
-                .iter()
-                .flatten()
-                .any(|o| self.owners.contains(&o.uid));
-        if !owned {
-            return Ok(Read::NotAllowed(format!(
-                "the Secret {name}, which no object the instance renders owns"
-            )));
-        }
-        Ok(Read::Found(crate::secret_text(secret)))
-    }
 }
 
 /// Renders a manifest, reading the Secrets it reads with `secret()`; a
@@ -1545,6 +1601,40 @@ fn stale(
 }
 
 impl Shared {
+    /// The objects of the kind `resource` that AppBahn rendered, as they
+    /// change from now on. The kind's watch runs while any such stream
+    /// does.
+    fn rendered(
+        &self,
+        resource: &ApiResource,
+    ) -> impl futures::Stream<Item = Arc<PartialObjectMeta<DynamicObject>>> + Send + use<> {
+        let key = (resource.api_version.clone(), resource.kind.clone());
+        let mut watches = self.rendered.lock().expect("the rendered lock");
+        watches.retain(|_, w| w.strong_count() > 0);
+        let fanout = match watches.get(&key).and_then(Weak::upgrade) {
+            Some(fanout) => fanout,
+            None => {
+                let api = Api::<PartialObjectMeta<DynamicObject>>::all_with(
+                    self.client.clone(),
+                    resource,
+                );
+                let fanout = Arc::new(Fanout::start(
+                    "watching rendered objects",
+                    watcher(api, watcher::Config::default().labels(TEMPLATE_LABEL))
+                        .default_backoff()
+                        .touched_objects(),
+                ));
+                watches.insert(key, Arc::downgrade(&fanout));
+                fanout
+            }
+        };
+        fanout.subscribe().map(move |object| {
+            // The stream holds the watch.
+            let _ = &fanout;
+            object
+        })
+    }
+
     /// The template's renderer, and its tenancy's, compiled once per
     /// generation.
     fn renderer(
@@ -1566,17 +1656,6 @@ impl Shared {
         renderers.insert(name, (uid, generation, renderer.clone(), tenancy.clone()));
         Ok((renderer, tenancy))
     }
-}
-
-/// Whether the template's current generation is accepted.
-pub(crate) fn accepted(template: &ResourceTemplate) -> bool {
-    template.status.as_ref().is_some_and(|s| {
-        s.conditions.iter().any(|c| {
-            c.type_ == ACCEPTED
-                && c.status == "True"
-                && c.observed_generation == template.metadata.generation
-        })
-    })
 }
 
 /// Renders and applies each manifest in order, with `deps`, what fills the
@@ -1611,8 +1690,7 @@ async fn render_and_apply(
         namespace: namespace.clone(),
         reads: (&ctx.reads, reading),
         secrets: Secrets::new(),
-        owners: BTreeSet::new(),
-        rendered: BTreeSet::new(),
+        applied: Applied::default(),
     };
     for id in renderer.ids() {
         if renderer
@@ -1699,8 +1777,7 @@ async fn render_and_apply(
             listed,
             outputs: None,
             observed,
-            owners: reader.owners,
-            secrets: reader.rendered,
+            applied: reader.applied,
             conditions,
         });
     }
@@ -1762,8 +1839,7 @@ async fn render_and_apply(
         listed,
         outputs,
         observed,
-        owners: reader.owners,
-        secrets: reader.rendered,
+        applied: reader.applied,
         conditions,
     })
 }
@@ -2164,20 +2240,45 @@ mod tests {
     }
 
     #[test]
-    fn a_secret_reconciles_the_instances_that_read_it_last() {
-        let web =
-            ApiResource::from_gvk(&GroupVersionKind::gvk("templates.example.com", "v1", "Web"));
-        let a = ObjectRef::new_with("a", web.clone()).within("prod");
-        let b = ObjectRef::new_with("b", web).within("prod");
-        let reads = Reads::default();
-        reads.note("prod", "db-app", &a);
-        reads.note("prod", "db-app", &b);
-        reads.note("prod", "other", &a);
-        let both: HashSet<_> = reads.readers("prod", "db-app").into_iter().collect();
-        assert_eq!(both, HashSet::from([a.clone(), b.clone()]));
-        reads.forget(&a);
-        assert_eq!(reads.readers("prod", "db-app"), [b]);
-        assert!(reads.readers("prod", "other").is_empty());
-        assert!(reads.readers("dev", "db-app").is_empty());
+    fn a_missing_crd_or_an_adopt_refused_before_the_first_render_keeps_an_instance_from_rendering()
+    {
+        let spec: ResourceTemplateSpec = serde_json::from_value(json!({
+            "crd": {"group": "templates.example.com", "kind": "Db", "plural": "dbs", "version": "v1"},
+            "templateVersion": "1.0.0",
+            "requiredCRDs": [{"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster"}],
+        }))
+        .expect("a template");
+        let fresh = json!({"metadata": {"name": "db"}, "spec": {}});
+        let missing: Vec<&RequiredCrd> = spec.required_crds.iter().collect();
+        assert_eq!(
+            refused(&spec, &fresh, &missing),
+            Some(Blocked {
+                reason: reason::REQUIREMENTS_NOT_MET,
+                message: "the CRD of Cluster (postgresql.cnpg.io/v1) is not installed; install its operator".to_owned(),
+            })
+        );
+        assert_eq!(refused(&spec, &fresh, &[]), None);
+
+        let adopting = json!({"metadata": {"name": "db"}, "spec": {"adopt": {"backup": {}}}});
+        let refusal = refused(&spec, &adopting, &[]).expect("refused");
+        assert_eq!(refusal.reason, adopt::INVALID_ADOPT);
+        assert!(
+            refusal.message.starts_with("adopt.backup is not a path"),
+            "{}",
+            refusal.message
+        );
+        let mut rendered = adopting;
+        rendered["status"]["objects"] = json!([{
+            "apiVersion": "v1", "kind": "ConfigMap", "name": "db", "manifest": "config",
+        }]);
+        assert_eq!(
+            refused(&spec, &rendered, &[]),
+            None,
+            "once rendered, its data is its own"
+        );
+        assert_eq!(
+            nothing_rendered("the CRD of Cluster is not installed"),
+            "nothing is rendered while the CRD of Cluster is not installed"
+        );
     }
 }

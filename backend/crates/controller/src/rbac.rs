@@ -6,11 +6,13 @@
 //! and one to change them, so a binding to a built-in role made before a kind
 //! existed covers that kind as soon as it is generated. The reading role also
 //! joins the UI's read-only role, as do the roles that read the kinds
-//! templates observe and render.
+//! templates observe and render. Two more roles let the built-in roles read
+//! each namespace's canvas layout, and developers and maintainers change it:
+//! that one ConfigMap, by its name.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use appbahn_api::{AGGREGATE_TO_UI, CrdIdentity, MANAGED_BY, MANAGER};
+use appbahn_api::{AGGREGATE_TO_UI, CANVAS_LAYOUT, CrdIdentity, MANAGED_BY, MANAGER};
 use k8s_openapi::api::rbac::v1::ClusterRole;
 use serde_json::{Value, json};
 
@@ -41,6 +43,51 @@ pub fn built_in() -> Vec<ClusterRole> {
             }))
         })
         .collect()
+}
+
+/// The two ClusterRoles of the canvas layout: reading the ConfigMap, for
+/// all three built-in roles, and changing it, for `developer` and
+/// `maintainer`; that ConfigMap alone, by its name.
+pub fn canvas_layout() -> Vec<ClusterRole> {
+    let role = |suffix: &str, roles: &[&str], verbs: &[&str]| {
+        let mut meta_labels = json!({MANAGED_BY: MANAGER});
+        for r in roles {
+            meta_labels[aggregate_label(r)] = json!("true");
+        }
+        cluster_role(json!({
+            "metadata": {
+                "name": format!("appbahn:canvas-layout:{suffix}"),
+                "labels": meta_labels,
+            },
+            "rules": [{
+                "apiGroups": [""],
+                "resources": ["configmaps"],
+                "resourceNames": [CANVAS_LAYOUT],
+                "verbs": verbs,
+            }],
+        }))
+    };
+    vec![
+        role("view", &BUILT_IN, &["get", "list", "watch"]),
+        role("edit", &["developer", "maintainer"], &["patch", "update"]),
+    ]
+}
+
+/// The ClusterRole that lets all three built-in roles read the quotas and
+/// limits of their namespaces, which the canvas shows with their usage.
+pub fn quotas() -> ClusterRole {
+    let mut meta_labels = json!({MANAGED_BY: MANAGER});
+    for r in BUILT_IN {
+        meta_labels[aggregate_label(r)] = json!("true");
+    }
+    cluster_role(json!({
+        "metadata": {"name": "appbahn:quotas:view", "labels": meta_labels},
+        "rules": [{
+            "apiGroups": [""],
+            "resources": ["resourcequotas", "limitranges"],
+            "verbs": ["get", "list", "watch"],
+        }],
+    }))
 }
 
 /// The two ClusterRoles of a generated kind: reading its instances, for all
@@ -130,6 +177,46 @@ mod tests {
                 .cluster_role_selectors;
             assert_eq!(selectors.as_ref().map(Vec::len), Some(1));
         }
+    }
+
+    #[test]
+    fn every_built_in_role_reads_quotas_and_limits() {
+        let role = quotas();
+        let labels = role.metadata.labels.clone().unwrap_or_default();
+        for r in BUILT_IN {
+            assert_eq!(labels[&aggregate_label(r)], "true");
+        }
+        let rules = role.rules.expect("rules");
+        assert_eq!(
+            rules[0].resources,
+            Some(vec!["resourcequotas".to_owned(), "limitranges".to_owned()])
+        );
+        assert_eq!(rules[0].verbs, ["get", "list", "watch"]);
+    }
+
+    #[test]
+    fn the_canvas_layout_is_readable_by_all_and_changeable_by_developers_and_maintainers() {
+        let roles = canvas_layout();
+        let to = |role: &ClusterRole| -> Vec<String> {
+            let labels = role.metadata.labels.clone().unwrap_or_default();
+            BUILT_IN
+                .iter()
+                .filter(|r| labels.get(&aggregate_label(r)).map(String::as_str) == Some("true"))
+                .map(|r| (*r).to_owned())
+                .collect()
+        };
+        assert_eq!(to(&roles[0]), BUILT_IN);
+        assert_eq!(to(&roles[1]), ["developer", "maintainer"]);
+        for role in &roles {
+            for rule in role.rules.as_ref().expect("rules") {
+                assert_eq!(rule.resources, Some(vec!["configmaps".to_owned()]));
+                assert_eq!(rule.resource_names, Some(vec![CANVAS_LAYOUT.to_owned()]));
+            }
+        }
+        assert_eq!(
+            roles[1].rules.as_ref().expect("rules")[0].verbs,
+            ["patch", "update"]
+        );
     }
 
     #[test]

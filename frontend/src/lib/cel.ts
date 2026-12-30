@@ -136,7 +136,7 @@ export async function evaluate(
 }
 
 /** The first and the last UTF-16 unit, exclusive, of a part of a text. */
-export type Span = [number, number];
+type Span = [number, number];
 
 /** A part of a text to show in a style of its own. */
 export interface Mark {
@@ -170,7 +170,7 @@ export type Suggestion = {
   cursor: number;
 } & Named;
 
-export interface Suggestions {
+interface Suggestions {
   /** What was typed of it so far. */
   typed: Span;
   /** Whether they show unasked, as the person types. */

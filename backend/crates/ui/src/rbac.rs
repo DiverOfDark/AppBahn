@@ -2,8 +2,9 @@
 //! namespaces, templates, CRDs, the instances of generated kinds, the grants
 //! and claims that share them, the workloads they render or own, with the
 //! ReplicaSets and the kinds templates observe between them, and
-//! cert-manager's Certificates, and the events of all of them, and asks the
-//! cluster what a person may do.
+//! cert-manager's Certificates, and the events of all of them, the projects
+//! and the PersistentVolumes, and each namespace's saved canvas layout, by
+//! its name alone, and asks the cluster what a person may do.
 //! It never reads Secrets and changes nothing; every change runs as the
 //! signed-in person.
 
@@ -36,7 +37,7 @@ pub fn manifests(namespace: &str) -> Vec<Value> {
         })
     };
     let mut rules = vec![
-        json!({"apiGroups": [GROUP], "resources": ["resourcetemplates", "resourcegrants", "resourceclaims"], "verbs": ["get", "list", "watch"]}),
+        json!({"apiGroups": [GROUP], "resources": ["resourcetemplates", "resourcegrants", "resourceclaims", "projects"], "verbs": ["get", "list", "watch"]}),
     ];
     // The workloads the instance view shows, by group, the kinds between
     // them and the Certificates of their Ingresses.
@@ -58,7 +59,10 @@ pub fn manifests(namespace: &str) -> Vec<Value> {
         );
     }
     rules.extend([
-        json!({"apiGroups": [""], "resources": ["namespaces", "events"], "verbs": ["get", "list", "watch"]}),
+        json!({"apiGroups": [""], "resources": ["namespaces", "events", "persistentvolumes", "resourcequotas", "limitranges"], "verbs": ["get", "list", "watch"]}),
+        // The canvas's layout, by name: no other ConfigMap. A list or watch
+        // passes this rule only with the name as its field selector.
+        json!({"apiGroups": [""], "resources": ["configmaps"], "resourceNames": [crate::layout::NAME], "verbs": ["get", "list", "watch"]}),
         json!({"apiGroups": ["apiextensions.k8s.io"], "resources": ["customresourcedefinitions"], "verbs": ["get", "list", "watch"]}),
         json!({"apiGroups": ["authorization.k8s.io"], "resources": ["subjectaccessreviews"], "verbs": ["create"]}),
     ]);
@@ -136,5 +140,24 @@ mod tests {
                 .iter()
                 .all(|s| s["namespace"] == "ops" && s["name"] == NAME)
         );
+    }
+
+    #[test]
+    fn the_service_account_reads_configmaps_by_the_layout_s_name_only() {
+        let objects = manifests("ops");
+        let rules: Vec<&Value> = objects
+            .iter()
+            .filter(|o| o["kind"] == "ClusterRole")
+            .filter_map(|o| o["rules"].as_array())
+            .flatten()
+            .filter(|r| {
+                r["resources"]
+                    .as_array()
+                    .is_some_and(|r| r.contains(&json!("configmaps")))
+            })
+            .collect();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0]["resourceNames"], json!([crate::layout::NAME]));
+        assert_eq!(rules[0]["verbs"], json!(["get", "list", "watch"]));
     }
 }

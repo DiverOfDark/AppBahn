@@ -3,6 +3,7 @@
   in a square tile; a generic box without one.
 -->
 <script lang="ts">
+  import { Glyph } from "@appbahn/design";
   import Archive from "@lucide/svelte/icons/archive";
   import Box from "@lucide/svelte/icons/box";
   import Clock from "@lucide/svelte/icons/clock";
@@ -34,8 +35,13 @@
   const Shown = $derived(icons[icon ?? "generic"] ?? Box);
 </script>
 
-<span class="tile" style:--size={`${size}px`} aria-hidden="true">
-  <Shown size={size >= 40 ? 20 : 16} strokeWidth={1.5} />
+<span
+  class="tile"
+  style:--size={`${size}px`}
+  data-icon={icon ?? "generic"}
+  aria-hidden="true"
+>
+  <Glyph icon={Shown} size={size >= 40 ? 20 : 16} strokeWidth={1.5} />
 </span>
 
 <style>

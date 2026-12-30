@@ -16,6 +16,7 @@ use kube::{Api, Client};
 use serde::Serialize;
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
+use utoipa::ToSchema;
 
 use crate::session::User;
 
@@ -123,10 +124,17 @@ impl Reviewer for ClusterReviewer {
             },
             ..SubjectAccessReview::default()
         };
+        let asked = Instant::now();
         let reviewed = Api::<SubjectAccessReview>::all(self.0.clone())
             .create(&PostParams::default(), &review)
             .await
             .map_err(|e| format!("cannot review access: {e}"))?;
+        tracing::debug!(
+            took = ?asked.elapsed(),
+            user = %user.username,
+            permission = %question.permission(),
+            "reviewed access",
+        );
         let status = reviewed.status.unwrap_or_default();
         Ok(Answer {
             allowed: status.allowed && !status.denied.unwrap_or(false),
@@ -184,6 +192,15 @@ impl<R: Reviewer> Reviews<R> {
             .await
             .cloned()
     }
+}
+
+/// An action, with whether the person may take it, and the permission it
+/// takes, named when they may not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
+pub struct Action {
+    pub allowed: bool,
+    /// Such as `create postgres.templates.appbahn.cloud in shop`.
+    pub permission: String,
 }
 
 #[cfg(test)]

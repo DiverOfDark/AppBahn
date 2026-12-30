@@ -99,7 +99,7 @@
     font-weight: 500;
   }
 
-  @media (max-width: 640px) {
+  @container detail (max-width: 640px) {
     thead {
       display: none;
     }

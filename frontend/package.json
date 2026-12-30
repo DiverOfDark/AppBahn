@@ -24,7 +24,9 @@
     "@codemirror/commands": "6.11.2",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.4",
-    "@lucide/svelte": "1.89.0",
+    "@dagrejs/dagre": "3.1.5",
+    "@lucide/svelte": "1.90.0",
+    "@xyflow/svelte": "2.1.0",
     "openapi-fetch": "0.17.0"
   }
 }

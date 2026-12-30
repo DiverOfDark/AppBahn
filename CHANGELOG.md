@@ -1,5 +1,65 @@
 Every release of AppBahn, newest first, with its new features and fixes.
 
+## 0.0.7 (2026-12-30)
+
+### Features
+
+- **controller:** Give projects labelled environment namespaces
+- **ui:** Switch between a project's environments
+- **ui:** Show a project on its canvas
+- **ui:** Collect edits in a pending-changes bar
+- **ui:** Wire slots on the canvas and map an edge's variables
+- **ui:** Save where the canvas's nodes stand
+- **ui:** Compare two environments of a project
+- **ui:** Make the canvas the page, at 100% and scrolled
+- **ui:** Open details in a sidebar and unfold the node's tree
+- **ui:** Stable canvas layout and pending changes on the map
+- **ui:** Say why a node is not ready, and teach the canvas
+- **ui:** Draw the canvas as track, one lamp, read aloud
+- **ui:** Load the deployment's own scripts before the app
+- **ci:** Fail on unused dependencies and copied code
+- **ci:** Say which crate may depend on which
+- **ci:** Fail on unused code of the web workspace
+- **projects:** Quota and limits for each environment
+- **ui:** An account menu in the top bar
+- **ui:** Count what runs by category in the canvas's toolbar
+- **ui:** Show the version in a footer on every page
+- **ui:** List every row of a node's tree, in its own box
+- **ui:** Show YAML in colour, with blocks that fold
+- **ui:** Summaries of built-in Kubernetes objects
+
+### Fixes
+
+- **e2e:** Give each demo command its own kubectl cache
+- **e2e:** Delete the data services of finished tests
+- **deps:** Update all dependencies
+- **e2e:** Take turns at the guest agent's socket
+- **e2e:** Count the access reviews of a user no other test uses
+- **e2e:** Wait for the diff tests' grants before their instances
+- **e2e:** Measure the node once the overview's scroll has ended
+- **ui:** Draw the canvas sooner, and slide nothing as it shows
+- **e2e:** Wait until a template is accepted, not its first check
+- **e2e:** Discover the cluster's kinds in one request
+- **e2e:** Wait for the canvas nodes' links before using Tab
+- **e2e:** Time the 50-node canvas alone, after every other test
+- **ui:** Keep a node's link when the sidebar opens or closes
+- **e2e:** Wait for a binding on a rule read anew each time
+- **e2e:** A cluster snapshot restores on a machine without PCID
+- **ui:** Keep the diff the page follows when its first answer is late
+- **controller:** Keep listed objects while a CRD is deleted
+- **e2e:** Wait out a catalog template refused before its contract
+- **ui:** Open the next environment after deleting a namespace
+- **e2e:** Press no Escape after a closed expression
+- **e2e:** Open the built app once its held pod is gone
+- **homelab:** Install the Garage and SeaweedFS bucket templates
+- **e2e:** Open the delete dialog before the edit's report lands
+- **ui:** Keep an app's address clear of its Move button
+- **ui:** Deselect a node by a click on empty space of the canvas
+- **ui:** Fill the whole canvas with the dot grid
+- **ui:** Move Undo into the canvas's toolbar
+- **ui:** Name each quota's kind and show its resources whole
+- **cli:** Render as the controller would, refusals included
+
 ## 0.0.6 (2026-12-24)
 
 ### Features

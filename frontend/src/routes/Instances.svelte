@@ -14,6 +14,7 @@
     projectAddress,
     rememberNamespace,
   } from "../lib/namespace.svelte";
+  import { placeOf, rememberEnvironment } from "../lib/projects.svelte";
   import { link, navigate, param } from "../lib/router.svelte";
   import Create from "./Create.svelte";
   import FormPanel from "./FormPanel.svelte";
@@ -40,8 +41,13 @@
     data = undefined;
   });
 
-  // The namespace viewed is the one the other screens open next.
+  // The namespace viewed is the one the other screens open next, and, for
+  // an environment, orphaned or not, the one its project opens next.
   $effect(() => rememberNamespace(namespace));
+  const place = $derived(placeOf(namespace));
+  $effect(() => {
+    if (place) rememberEnvironment(place.project.name, namespace);
+  });
 
   $effect(() => {
     if (data) learnNamespaces([data.namespace, ...data.namespaces]);
@@ -57,16 +63,34 @@
   );
   const crd = $derived(editing ? (selected?.crd ?? "") : kind);
 
+  /** On the project page, the instance of this namespace selected on its
+   * canvas, whose view the sidebar shows, as `<kind>/<name>`: a string,
+   * so another tab of it opens no new watch. */
+  const docked = $derived.by(() => {
+    if (form || kind || name) return "";
+    const parts = param("select").split("/");
+    return parts.length === 2 && parts[0] && parts[1] ? parts.join("/") : "";
+  });
+
   $effect(() => {
     // Follows the namespace in the address, and the instance open in it.
     const ns = namespace;
-    const open = crd && name ? { kind: crd, name } : undefined;
+    const open =
+      crd && name
+        ? { kind: crd, name }
+        : docked
+          ? { kind: docked.split("/")[0], name: docked.split("/")[1] }
+          : undefined;
     panel = undefined;
     return watch({
       namespace: ns,
       instance: open,
-      onInstances: (i) => {
-        if (i.namespace === ns) data = i;
+      onInstances: (i, partial) => {
+        // Each watch starts with the namespace's own instances alone: the
+        // list it already shows says more, and stays until the next
+        // complete one.
+        if (i.namespace !== ns || (partial && data?.namespace === ns)) return;
+        data = i;
       },
       onPanel: (p) => {
         if (
@@ -127,8 +151,8 @@
     </EmptyState>
   {/if}
 {:else}
-  <div inert={!!form}>
-    <Project {namespace} {data} {now} />
+  <div class="project-page" inert={!!form}>
+    <Project {namespace} {place} {data} {now} {panel} />
   </div>
 {/if}
 
@@ -141,21 +165,8 @@
 {/if}
 
 <style>
-  .crumbs {
-    display: flex;
-    gap: var(--space-1);
-    margin-bottom: var(--space-2);
-    font-size: var(--text-sm);
-    color: var(--text-tertiary);
-  }
-
-  .crumbs a {
-    color: var(--text-secondary);
-    text-decoration: none;
-  }
-
-  .crumbs a:hover {
-    color: var(--accent-text);
-    text-decoration: underline;
+  /* The project page fills the main area, which its canvas scrolls in. */
+  .project-page {
+    height: 100%;
   }
 </style>

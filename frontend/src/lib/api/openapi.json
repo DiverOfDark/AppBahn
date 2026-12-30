@@ -38,6 +38,153 @@
         }
       }
     },
+    "/api/diff": {
+      "get": {
+        "summary": "How two environments of a project differ, as the person may see them.",
+        "operationId": "get_diff",
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "query",
+            "description": "The namespace of the environment to compare.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "with",
+            "in": "query",
+            "description": "The namespace of the environment to compare it with; without it,\nthe next of the project's environments, or the one before the last.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "How the two environments differ, from the shared cache, as the person may see them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentDiff"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a namespace's name.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No project the person may read has both namespaces as environments.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/environments": {
+      "delete": {
+        "summary": "Deletes the namespace of an orphaned environment as the person, with\ntheir own token, as `kubectl delete namespace` does. Only a namespace\nthat a project the person may read lists as orphaned.",
+        "operationId": "delete_environment",
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "query",
+            "description": "Its namespace.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleting: the API server accepted the delete; the namespace goes once what is in it is gone.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedEnvironment"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No namespace named, or not a namespace's name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request comes from another origin than the UI's, or the API server's refusal: the person may not delete the namespace. Any other error status of the API server comes the same way.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No project the person may read lists the namespace as orphaned, or the API server's refusal: no such namespace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The API server cannot be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/instances": {
       "get": {
         "summary": "A namespace's instances as the person may see them.",
@@ -386,6 +533,77 @@
         }
       }
     },
+    "/api/layout": {
+      "put": {
+        "summary": "Saves where the person placed nodes of a namespace's canvas, as them,\nwith their own token: a merge patch of the ConfigMap\n`appbahn-canvas-layout` that sets the position of each node moved and\ndrops those of nodes gone, or, when there is none yet, its creation.\nOnly nodes on the person's canvas are saved.",
+        "operationId": "save_layout",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MovedNodes"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Saved."
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a namespace's name, or a node not on the person's canvas of it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request comes from another origin than the UI's, or the API server's refusal: the person may not write the ConfigMap. Any other error status of the API server comes the same way.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The API server cannot be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/logs": {
       "get": {
         "summary": "A container's logs, read from the API server with the person's own\ntoken, so their RBAC decides: its last thousand lines and, following,\neach new one, streamed as the API server sends them; never cached,\nnever logged.",
@@ -528,6 +746,120 @@
         }
       }
     },
+    "/api/object": {
+      "get": {
+        "summary": "One object as the API server holds it now, read with the person's own\ntoken, so their RBAC decides: its live manifest, a Secret's values\nmasked, and, for an object AppBahn applied, the fields it applied;\nnever cached, never logged.",
+        "operationId": "get_object",
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "query",
+            "description": "The object's namespace.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "description": "Its API group; empty, or left out, for the core group.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Its kind, such as `Deployment`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "Its name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The object as the API server holds it now.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObjectManifest"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, or names no namespace.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The API server's message: the person may not read the object. Any other error status of the API server comes the same way.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The API server serves no such kind, or holds no such object.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The API server cannot be reached.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/panel": {
       "get": {
         "summary": "One instance's resource panel as the person may see it: its tree of\nobjects and its events.",
@@ -596,6 +928,34 @@
             "description": "No such instance that the person may see.",
             "content": {
               "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects": {
+      "get": {
+        "summary": "The projects the person may read, with their environments.",
+        "operationId": "get_projects",
+        "responses": {
+          "200": {
+            "description": "The projects the person may read, from the shared cache: every one when they may list projects, else each they may get.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Projects"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "No session: to the identity provider to sign in, then back.",
+            "headers": {
+              "Location": {
                 "schema": {
                   "type": "string"
                 }
@@ -906,7 +1266,7 @@
     },
     "/api/watch": {
       "get": {
-        "summary": "The live catalog, with `?namespace=` that namespace's instances, and\nwith `&kind=` and `&name=` one instance's resource panel: a message with\neach on connecting and after every change the person may see.",
+        "summary": "The live catalog, with `?namespace=` that namespace's instances, and\nwith `&kind=` and `&name=` one instance's resource panel, with `&diff=`\nthe namespace's diff with another environment of its project: a message\nwith each on connecting and after every change the person may see.",
         "operationId": "watch",
         "parameters": [
           {
@@ -935,11 +1295,20 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "diff",
+            "in": "query",
+            "description": "With `namespace`, the namespace of the environment whose diff with\nit to follow; empty for the next of its project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "101": {
-            "description": "The websocket. Each text message is an `Update`: the catalog on connecting and after it changes, with a namespace that namespace's instances likewise, and with a kind and a name that instance's resource panel likewise. It closes with code 4401 when the session expires."
+            "description": "The websocket. Each text message is an `Update`: the catalog and the projects the person may read on connecting and after they change, with a namespace that namespace's instances likewise, with a kind and a name that instance's resource panel likewise, and with `diff` its diff with that environment likewise. It closes with code 4401 when the session expires."
           },
           "302": {
             "description": "No session: to the identity provider to sign in, then back.",
@@ -1100,6 +1469,165 @@
           "permission": {
             "type": "string",
             "description": "Such as `create postgres.templates.appbahn.cloud in shop`."
+          }
+        }
+      },
+      "Canvas": {
+        "type": "object",
+        "description": "The canvas of a namespace.",
+        "required": [
+          "nodes",
+          "edges"
+        ],
+        "properties": {
+          "edges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CanvasEdge"
+            },
+            "description": "In the order of the nodes they start from, then of their slots."
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CanvasNode"
+            },
+            "description": "In reading order."
+          }
+        }
+      },
+      "CanvasEdge": {
+        "type": "object",
+        "description": "One filled slot, or one entry of a list slot.",
+        "required": [
+          "id",
+          "source",
+          "target",
+          "slot",
+          "ready"
+        ],
+        "properties": {
+          "entry": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The entry's name, in a list slot."
+          },
+          "id": {
+            "type": "string",
+            "description": "`<source>><slot>/<entry>`, unique on the canvas."
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "Whether what fills it is ready."
+          },
+          "slot": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "description": "The node of the instance whose slot it is."
+          },
+          "target": {
+            "type": "string",
+            "description": "The node that fills it."
+          }
+        }
+      },
+      "CanvasLayout": {
+        "type": "object",
+        "description": "The saved layout of a namespace's canvas, as the person sees it.",
+        "required": [
+          "positions",
+          "save"
+        ],
+        "properties": {
+          "positions": {
+            "type": "object",
+            "description": "The saved position of each node of the canvas that has one, by the\nnode's id; a position saved for a node not on the canvas is left out.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/NodePosition"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "save": {
+            "$ref": "#/components/schemas/Action",
+            "description": "Whether the person may save the layout: `patch` the ConfigMap, or\n`create` it when there is none yet."
+          }
+        }
+      },
+      "CanvasNode": {
+        "type": "object",
+        "description": "One node of the canvas.",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "listed",
+          "app",
+          "ready",
+          "readable"
+        ],
+        "properties": {
+          "app": {
+            "type": "boolean",
+            "description": "Whether it is an app."
+          },
+          "crd": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its kind's CRD name, `<plural>.<group>`, when a template generates\nthe kind."
+          },
+          "id": {
+            "type": "string",
+            "description": "`<namespace>/<crd or kind>/<name>`, unique on the canvas."
+          },
+          "kind": {
+            "type": "string"
+          },
+          "listed": {
+            "type": "boolean",
+            "description": "Whether it is one of the namespace's instances listed beside the\ncanvas, which then says the rest of what it shows."
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its namespace, for a resource another namespace grants."
+          },
+          "provides": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The contracts its template provides: the slots it may fill."
+          },
+          "readable": {
+            "type": "boolean",
+            "description": "Whether the person may read it, so its own view opens."
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "For a node not listed: whether it is ready, as every instance that\nuses it reports, and for a granted resource, each one's tenant of it\ntoo."
+          },
+          "slots": {
+            "type": "object",
+            "description": "For one of the namespace's instances, its template's slots, by name,\nwhich its `spec.dependencies` fills; `*` takes resources of any\nname.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FormSlot"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         }
       },
@@ -1317,6 +1845,14 @@
             "type": "string",
             "description": "Its kind's CRD name, `<plural>.<group>`."
           },
+          "generation": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Its `metadata.generation` after the write, when it still exists: a\nchange made against the generation before this write is made\nagainst this one now."
+          },
           "name": {
             "type": "string"
           },
@@ -1410,6 +1946,23 @@
           }
         }
       },
+      "Compared": {
+        "type": "object",
+        "description": "One of the two environments.",
+        "required": [
+          "environment",
+          "namespace"
+        ],
+        "properties": {
+          "environment": {
+            "type": "string",
+            "description": "Its name, such as `dev`."
+          },
+          "namespace": {
+            "type": "string"
+          }
+        }
+      },
       "Condition": {
         "type": "object",
         "description": "A condition of an instance's status.",
@@ -1458,6 +2011,28 @@
               "null"
             ],
             "description": "Its namespace, when it is another's."
+          }
+        }
+      },
+      "DeletedEnvironment": {
+        "type": "object",
+        "description": "An orphaned environment whose namespace is being deleted.",
+        "required": [
+          "project",
+          "environment",
+          "namespace"
+        ],
+        "properties": {
+          "environment": {
+            "type": "string",
+            "description": "The environment it was."
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string",
+            "description": "The project it was an environment of."
           }
         }
       },
@@ -1530,6 +2105,18 @@
           }
         }
       },
+      "DiffUpdate": {
+        "type": "object",
+        "description": "The diff of two environments, on connecting and after it changed.",
+        "required": [
+          "diff"
+        ],
+        "properties": {
+          "diff": {
+            "$ref": "#/components/schemas/EnvironmentDiff"
+          }
+        }
+      },
       "Editing": {
         "type": "object",
         "description": "An instance as the edit form starts from it.",
@@ -1564,6 +2151,77 @@
           "update": {
             "$ref": "#/components/schemas/Action",
             "description": "Whether the person may change it."
+          }
+        }
+      },
+      "Environment": {
+        "type": "object",
+        "description": "An environment of a project.",
+        "required": [
+          "name",
+          "namespace",
+          "ready"
+        ],
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it is not ready, when the controller says."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name, such as `dev`."
+          },
+          "namespace": {
+            "type": "string",
+            "description": "Its namespace."
+          },
+          "quotas": {
+            "$ref": "#/components/schemas/Quotas",
+            "description": "The quotas and limits of its namespace, as far as the person may\nlist them; none when it has none."
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "Whether its namespace is in place, as the controller last reported."
+          }
+        }
+      },
+      "EnvironmentDiff": {
+        "type": "object",
+        "description": "How two environments differ.",
+        "required": [
+          "project",
+          "from",
+          "with",
+          "instances",
+          "same"
+        ],
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/Compared"
+          },
+          "instances": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstanceDiff"
+            },
+            "description": "The instances that differ, by kind, then name."
+          },
+          "project": {
+            "type": "string",
+            "description": "The project both environments are of."
+          },
+          "same": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SameInstance"
+            },
+            "description": "The instances that are the same in both, by kind, then name."
+          },
+          "with": {
+            "$ref": "#/components/schemas/Compared"
           }
         }
       },
@@ -1670,6 +2328,29 @@
           "text": {
             "type": "string",
             "description": "It in words, such as `Certificate issued`."
+          }
+        }
+      },
+      "Filler": {
+        "type": "object",
+        "description": "What fills a slot.",
+        "required": [
+          "kind",
+          "name"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its namespace, for one of another namespace than the instance's."
           }
         }
       },
@@ -1879,7 +2560,8 @@
           "grants",
           "claims",
           "workloads",
-          "usedBy"
+          "usedBy",
+          "why"
         ],
         "properties": {
           "bindingSecret": {
@@ -2053,6 +2735,17 @@
             ],
             "description": "The permission the person lacks to see its claims live, and those\nit did not render, such as `list persistentvolumeclaims in shop`."
           },
+          "why": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Why",
+                "description": "Why it is not ready, in words; null when it is."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "workloads": {
             "type": "array",
             "items": {
@@ -2099,6 +2792,74 @@
           }
         }
       },
+      "InstanceDiff": {
+        "type": "object",
+        "description": "An instance that differs between the two environments.",
+        "required": [
+          "kind",
+          "crd",
+          "name",
+          "from",
+          "with"
+        ],
+        "properties": {
+          "crd": {
+            "type": "string",
+            "description": "Its kind's CRD name, `<plural>.<group>`."
+          },
+          "from": {
+            "$ref": "#/components/schemas/Presence"
+          },
+          "hidden": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The permission the person lacks to see it in the environment where\nit is hidden, such as `list postgres.templates.appbahn.cloud in shop-prod`."
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parameters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ParameterDiff"
+            },
+            "description": "The parameters whose values differ, by path."
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SlotDiff"
+            },
+            "description": "The slots, and entries of slots, filled differently."
+          },
+          "uncompared": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The template's secret parameters, by path, which are not compared."
+          },
+          "versions": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Versions",
+                "description": "The template version each runs, when both have it and they differ."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "with": {
+            "$ref": "#/components/schemas/Presence"
+          }
+        }
+      },
       "InstanceState": {
         "type": "string",
         "description": "Where an instance is, from its conditions.",
@@ -2116,9 +2877,15 @@
         "required": [
           "namespace",
           "namespaces",
-          "instances"
+          "instances",
+          "canvas",
+          "layout"
         ],
         "properties": {
+          "canvas": {
+            "$ref": "#/components/schemas/Canvas",
+            "description": "The instances as a graph: what each uses, and what fills its slots\nfrom other namespaces."
+          },
           "denied": {
             "type": "array",
             "items": {
@@ -2131,6 +2898,10 @@
             "items": {
               "$ref": "#/components/schemas/Instance"
             }
+          },
+          "layout": {
+            "$ref": "#/components/schemas/CanvasLayout",
+            "description": "Where the canvas's nodes were placed by hand, and whether the\nperson may save where they place them."
           },
           "namespace": {
             "type": "string"
@@ -2148,11 +2919,16 @@
         "type": "object",
         "description": "The namespace's instances, on connecting and after they changed.",
         "required": [
-          "instances"
+          "instances",
+          "partial"
         ],
         "properties": {
           "instances": {
             "$ref": "#/components/schemas/Instances"
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "Whether these are only the namespace's own instances, sent first on\na connection: the complete list follows, and whoever holds one\nalready keeps it."
           }
         }
       },
@@ -2163,6 +2939,75 @@
           "wizard"
         ]
       },
+      "Limit": {
+        "type": "object",
+        "description": "What a LimitRange says of one resource of one kind of object.",
+        "required": [
+          "of",
+          "resource"
+        ],
+        "properties": {
+          "defaultLimit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The limit of a container that sets none."
+          },
+          "defaultRequest": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What a container that requests none requests."
+          },
+          "max": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "min": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "of": {
+            "type": "string",
+            "description": "The kind of object, such as `Container`."
+          },
+          "resource": {
+            "type": "string",
+            "description": "The resource, such as `memory`."
+          }
+        }
+      },
+      "Limits": {
+        "type": "object",
+        "description": "A LimitRange.",
+        "required": [
+          "name",
+          "project",
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Limit"
+            },
+            "description": "One row per kind of object and resource, in its order."
+          },
+          "name": {
+            "type": "string"
+          },
+          "project": {
+            "type": "boolean",
+            "description": "Whether the project sets it, rather than someone else."
+          }
+        }
+      },
       "Me": {
         "type": "object",
         "description": "The person signed in.",
@@ -2170,7 +3015,8 @@
           "name",
           "username",
           "groups",
-          "platform"
+          "platform",
+          "version"
         ],
         "properties": {
           "groups": {
@@ -2191,6 +3037,34 @@
           "username": {
             "type": "string",
             "description": "The user the API server knows them as."
+          },
+          "version": {
+            "type": "string",
+            "description": "The version of AppBahn the UI is: the commit it was built from, or\nits release's version."
+          }
+        }
+      },
+      "MovedNodes": {
+        "type": "object",
+        "description": "The positions the person moved, to save.",
+        "required": [
+          "namespace",
+          "positions"
+        ],
+        "properties": {
+          "namespace": {
+            "type": "string",
+            "description": "The namespace whose canvas it is."
+          },
+          "positions": {
+            "type": "object",
+            "description": "Each node moved, by its id, with where it stands now.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/NodePosition"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         }
       },
@@ -2236,6 +3110,45 @@
           },
           "namespace": {
             "type": "string"
+          }
+        }
+      },
+      "NodePosition": {
+        "type": "object",
+        "description": "A node's position on the canvas, its top left corner, in the canvas's\npixels.",
+        "required": [
+          "x",
+          "y"
+        ],
+        "properties": {
+          "x": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "y": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ObjectManifest": {
+        "type": "object",
+        "description": "One object as the API server holds it now, as the person may read it.",
+        "required": [
+          "live",
+          "applied"
+        ],
+        "properties": {
+          "applied": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "For an object AppBahn applied from a manifest of the instance's\ntemplate: the fields its field manager set, with their values now."
+          },
+          "live": {
+            "type": "object",
+            "description": "The live object, without `metadata.managedFields`; a Secret's\nvalues as `••••`."
           }
         }
       },
@@ -2315,6 +3228,28 @@
           "template": {
             "type": "string",
             "description": "The template that generated it."
+          }
+        }
+      },
+      "OrphanedEnvironment": {
+        "type": "object",
+        "description": "The namespace of an environment a project no longer has: it keeps\nrunning, and comes back to the project when the environment is added\nback with it.",
+        "required": [
+          "name",
+          "namespace",
+          "delete"
+        ],
+        "properties": {
+          "delete": {
+            "$ref": "#/components/schemas/Action",
+            "description": "Whether the person may delete the namespace."
+          },
+          "name": {
+            "type": "string",
+            "description": "The environment it was."
+          },
+          "namespace": {
+            "type": "string"
           }
         }
       },
@@ -2483,6 +3418,157 @@
           }
         }
       },
+      "ParameterDiff": {
+        "type": "object",
+        "description": "A parameter whose value differs.",
+        "required": [
+          "path",
+          "secret"
+        ],
+        "properties": {
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its value in each, a string as it is, any other value as JSON; none\nwhen the spec has none, or the parameter is secret."
+          },
+          "path": {
+            "type": "string",
+            "description": "Its path in the spec, such as `env.LOG_LEVEL`."
+          },
+          "secret": {
+            "type": "boolean",
+            "description": "Whether the template marks it secret: neither value is given."
+          },
+          "with": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Presence": {
+        "type": "string",
+        "description": "Whether an environment has an instance.",
+        "enum": [
+          "present",
+          "absent",
+          "hidden"
+        ]
+      },
+      "Project": {
+        "type": "object",
+        "description": "A project, as the person sees it.",
+        "required": [
+          "name",
+          "environments",
+          "orphaned"
+        ],
+        "properties": {
+          "environments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Environment"
+            },
+            "description": "Its environments, in the order of its spec."
+          },
+          "name": {
+            "type": "string"
+          },
+          "orphaned": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrphanedEnvironment"
+            },
+            "description": "The namespaces of the environments it no longer has, by namespace."
+          }
+        }
+      },
+      "Projects": {
+        "type": "object",
+        "description": "The projects the person may read, by name.",
+        "required": [
+          "projects"
+        ],
+        "properties": {
+          "projects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Project"
+            }
+          }
+        }
+      },
+      "ProjectsUpdate": {
+        "type": "object",
+        "description": "The projects the person may read, on connecting and after they changed.",
+        "required": [
+          "projects"
+        ],
+        "properties": {
+          "projects": {
+            "$ref": "#/components/schemas/Projects"
+          }
+        }
+      },
+      "Quota": {
+        "type": "object",
+        "description": "A ResourceQuota and what is used of it.",
+        "required": [
+          "name",
+          "project",
+          "resources"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "project": {
+            "type": "boolean",
+            "description": "Whether the project sets it, rather than someone else."
+          },
+          "resources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Usage"
+            },
+            "description": "Each resource it limits, fullest first."
+          }
+        }
+      },
+      "Quotas": {
+        "type": "object",
+        "description": "The quotas and limits of a namespace, as far as the person may list them.",
+        "required": [
+          "quotas",
+          "limits"
+        ],
+        "properties": {
+          "denied": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The permissions the person lacks to see them, such as `list\nresourcequotas in shop-dev`."
+          },
+          "limits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Limits"
+            },
+            "description": "Its LimitRanges: the project's first, then by name."
+          },
+          "quotas": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Quota"
+            },
+            "description": "Its ResourceQuotas: the project's first, then by name."
+          }
+        }
+      },
       "Refusal": {
         "type": "object",
         "description": "Why a change was refused: the API server's message, and each field it\nnames, so the form shows each message next to its field.",
@@ -2565,6 +3651,33 @@
           "permission": {
             "type": "string",
             "description": "The permission it takes, such as `get secrets/shop-db-toy-binding in shop`."
+          }
+        }
+      },
+      "SameInstance": {
+        "type": "object",
+        "description": "An instance the same in both.",
+        "required": [
+          "kind",
+          "crd",
+          "name"
+        ],
+        "properties": {
+          "crd": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "uncompared": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The template's secret parameters, by path, which are not compared."
           }
         }
       },
@@ -2652,6 +3765,46 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "SlotDiff": {
+        "type": "object",
+        "description": "A slot, or an entry of one, filled differently.",
+        "required": [
+          "slot"
+        ],
+        "properties": {
+          "entry": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The entry's name, in a slot of several."
+          },
+          "from": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Filler",
+                "description": "What fills it in each; none when it is empty there."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "slot": {
+            "type": "string"
+          },
+          "with": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Filler"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -2909,6 +4062,27 @@
           {
             "allOf": [
               {
+                "$ref": "#/components/schemas/ProjectsUpdate"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "projects"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
                 "$ref": "#/components/schemas/InstancesUpdate"
               },
               {
@@ -2947,9 +4121,76 @@
                 }
               }
             ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DiffUpdate"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "diff"
+                    ]
+                  }
+                }
+              }
+            ]
           }
         ],
         "description": "A message of the websocket; its `type` names its kind, so later screens\nadd their own."
+      },
+      "Usage": {
+        "type": "object",
+        "description": "How much of one resource a quota allows and is used.",
+        "required": [
+          "resource",
+          "used",
+          "hard",
+          "percent"
+        ],
+        "properties": {
+          "hard": {
+            "type": "string",
+            "description": "How much the quota allows, such as `8Gi`."
+          },
+          "percent": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How much of it is used, in percent, rounded down; above 100 when the\nquota was lowered below what runs.",
+            "minimum": 0
+          },
+          "resource": {
+            "type": "string",
+            "description": "The resource, such as `requests.memory` or `pods`."
+          },
+          "used": {
+            "type": "string",
+            "description": "How much is used, as Kubernetes counts it, such as `352Mi`; `0`\nbefore it has counted."
+          }
+        }
+      },
+      "Versions": {
+        "type": "object",
+        "description": "The template version that last rendered the instance in each.",
+        "required": [
+          "from",
+          "with"
+        ],
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "with": {
+            "type": "string"
+          }
+        }
       },
       "Volume": {
         "type": "object",
@@ -3003,6 +4244,13 @@
             ],
             "description": "The capacity it requests, such as `10Gi`."
           },
+          "retained": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether its PersistentVolume outlives it, its reclaim policy being\n`Retain`, as deleting its namespace leaves it; known when it is read\nlive and the cluster holds its PersistentVolume."
+          },
           "storageClass": {
             "type": [
               "string",
@@ -3029,6 +4277,45 @@
             "description": "The PersistentVolume it is bound to."
           }
         }
+      },
+      "Why": {
+        "type": "object",
+        "description": "Why an instance is not ready.",
+        "required": [
+          "short",
+          "detail",
+          "failed",
+          "source"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string",
+            "description": "All of it, in a sentence or two."
+          },
+          "failed": {
+            "type": "boolean",
+            "description": "Whether something failed, rather than that it waits."
+          },
+          "short": {
+            "type": "string",
+            "description": "A few words, lowercase, such as `waits for orders-db to be Ready`."
+          },
+          "source": {
+            "$ref": "#/components/schemas/WhySource",
+            "description": "Where it comes from."
+          }
+        }
+      },
+      "WhySource": {
+        "type": "string",
+        "description": "Where a reason comes from.",
+        "enum": [
+          "controller",
+          "template",
+          "dependency",
+          "workload",
+          "readiness"
+        ]
       },
       "Widget": {
         "type": "object",

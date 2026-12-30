@@ -37,7 +37,7 @@ export interface Schema {
 }
 
 /** The longest name of an instance: its name is also a label value. */
-export const NAME_MAX = 63;
+const NAME_MAX = 63;
 
 /** What the rule for an instance's name says, as its help text. */
 export const NAME_RULE = `Lowercase letters, digits, - and ., starting and ending with a letter or digit; at most ${NAME_MAX} characters.`;
@@ -427,17 +427,18 @@ export function item(schema: Schema): unknown {
   return initial(schema.items ?? {});
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
+/** Whether `value` is a JSON object: not null, not a list. */
+export function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** A field whose JSON does not parse, by its path. */
 export class Unparsed extends Error {
-  constructor(
-    readonly path: string,
-    message: string,
-  ) {
+  readonly path: string;
+
+  constructor(path: string, message: string) {
     super(message);
+    this.path = path;
   }
 }
 
@@ -612,7 +613,7 @@ function sorted(v: unknown): unknown {
 }
 
 /** The top-level parameters, in the order the schema lists them. */
-export function fields(parameters: Schema): [string, Schema][] {
+function fields(parameters: Schema): [string, Schema][] {
   return Object.entries(parameters.properties ?? {});
 }
 

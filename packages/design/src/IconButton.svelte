@@ -5,17 +5,18 @@
 <script lang="ts">
   import type { LucideIcon } from "@lucide/svelte";
   import type { HTMLButtonAttributes } from "svelte/elements";
+  import Glyph from "./Glyph.svelte";
 
   interface Props extends HTMLButtonAttributes {
     label: string;
     icon: LucideIcon;
   }
 
-  let { label, icon: Icon, type = "button", ...rest }: Props = $props();
+  let { label, icon, type = "button", ...rest }: Props = $props();
 </script>
 
 <button class="icon-button" {type} aria-label={label} title={label} {...rest}>
-  <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
+  <Glyph {icon} size={16} strokeWidth={1.5} aria-hidden="true" />
 </button>
 
 <style>

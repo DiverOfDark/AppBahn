@@ -5,12 +5,19 @@
 //! controller's order with the controller's renderer, each object owned,
 //! labelled and annotated as the controller applies it. What a rendered
 //! object reads of another is that object as the cluster has it, and the
-//! Secrets that `secret()` reads and the binding Secrets of the resources
-//! that fill the instance's slots, which give `deps`, are the cluster's.
-//! Once the instance is ready, the binding Secret of each contract its
-//! template provides follows. The values of the template's secret
-//! parameters come from the instance's parameters Secret in the cluster,
-//! read as the controller reads it. Secret values are masked unless they
+//! Secrets that `secret()` reads, which the controller's rule allows: one
+//! the template renders, or one an object it renders owns. What keeps the
+//! controller from rendering keeps render from it, with the same reason: a
+//! CRD the template requires that the cluster does not serve, an `adopt`
+//! its template cannot restore from, or what fills its slots, which the
+//! controller's own resolution reads from the cluster without writing to
+//! it, as `deps`, a tenant of another namespace's resource included. The
+//! claims on an instance of a template with a tenancy add their entries to
+//! its aggregated lists, as the controller adds them. Once the instance is
+//! ready, the binding Secret of each contract its template provides
+//! follows. The values of the template's secret parameters come from the
+//! instance's parameters Secret in the cluster, read as the controller
+//! reads it. Secret values are masked unless they
 //! are asked for: those of the binding Secret, those of the secret
 //! parameters, and those a slot's contract marks secret, wherever the
 //! template puts them.
@@ -19,16 +26,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use appbahn_api::{
-    ContractRef, ContractSpec, PARAMETERS_LABEL, RenderedObject, ResourceTemplateSpec,
+    ContractRef, ContractSpec, PARAMETERS_LABEL, RenderedObject, ResourceTemplate,
+    ResourceTemplateSpec,
 };
+use appbahn_controller::dependencies::{self, Blocked, Given, Kinds};
+use appbahn_controller::sharing::{self, Lists};
+use appbahn_controller::{instances, requirements};
 use appbahn_template::parameters::{ParametersSecret, Unfilled};
-use appbahn_template::slots::{self, Filled};
+use appbahn_template::tenancy::Tenancy;
 use appbahn_template::{
-    MAX_SECRETS, Problem, Read, Renderer, Secrets, Unread, names, objects, refs, secret_outputs,
-    with_secrets,
+    Applied, MAX_SECRETS, Problem, Read, Rejection, Renderer, Secrets, Unread, names, objects,
+    secret_outputs, with_secrets,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use k8s_openapi::jiff::Timestamp;
+use kube::Resource as _;
 use serde_json::{Map, Value, json};
 
 use crate::cluster::Cluster;
@@ -63,25 +76,80 @@ pub struct Rendering {
     pub failed: bool,
 }
 
+impl Rendering {
+    /// Nothing rendered, for the reason `blocked` gives, as the controller
+    /// reports it; a failure, unless it waits for what fills a slot.
+    fn blocked(blocked: &Blocked) -> Rendering {
+        Rendering {
+            notes: vec![format!(
+                "{}: {}",
+                blocked.reason,
+                instances::nothing_rendered(&blocked.message)
+            )],
+            failed: blocked.reason != dependencies::reason::WAITING_FOR_DEPENDENCIES,
+            ..Rendering::default()
+        }
+    }
+}
+
 /// Renders the instance with its template in the cluster.
 pub async fn render(request: &Request) -> Result<Rendering, String> {
     let instance = read_instance(&request.instance)?;
     let cluster =
         Cluster::connect(request.kubeconfig.as_deref(), request.context.as_deref()).await?;
     let templates = cluster.templates().await?;
-    let (template_name, spec) = template_of(&templates, &instance)?;
+    let template = template_of(&templates, &instance)?;
+    let template_name = template.metadata.name.clone().unwrap_or_default();
+    let spec = &template.spec;
     let contracts = cluster.contracts().await?;
-    let renderer = Renderer::new(&spec)
-        .map_err(|r| format!("the template {template_name}: {r}"))?
+    let fault = |r: Rejection| format!("the template {template_name}: {r}");
+    let renderer = Renderer::new(spec)
+        .map_err(fault)?
         // Random values render as a placeholder, so a render is repeatable.
         .with_placeholder_random();
+    let tenancy = Tenancy::new(spec).map_err(fault)?;
     if let Some(key) = secret_in_spec(&renderer, &instance) {
         return Err(format!(
             "the instance sets the secret parameter {key} in its spec, which its kind has no field for; its value goes in the instance's parameters Secret"
         ));
     }
-    let instance = stored(&cluster, &spec, instance).await?;
-    let instance = match secret_parameters(&cluster, &renderer, &spec, &instance).await? {
+    let instance = stored(&cluster, spec, instance).await?;
+    let served = cluster.served(&spec.required_crds).await?;
+    let missing = requirements::unserved(&served, &spec.required_crds);
+    if let Some(refused) = instances::refused(spec, &instance, &missing) {
+        return Ok(Rendering::blocked(&refused));
+    }
+    let accepted = templates.iter().filter_map(|t| typed(t).ok()).collect();
+    let kinds = Kinds::reading(cluster.client(), accepted);
+    let mut resolution = dependencies::resolve(&kinds, &template, &instance)
+        .await
+        .map_err(|e| format!("cannot read what fills the instance's slots: {e}"))?;
+    if let Some(blocked) = &resolution.blocked {
+        return Ok(Rendering::blocked(blocked));
+    }
+    if !request.show_secrets {
+        mask_given(&mut resolution.given, &contracts);
+    }
+    let deps = resolution.given.deps(spec);
+    let mut unlisted = Vec::new();
+    let lists = match &tenancy {
+        Some(tenancy) => {
+            let name = instance["metadata"]["name"].as_str().unwrap_or_default();
+            let namespace = instance["metadata"]["namespace"]
+                .as_str()
+                .unwrap_or_default();
+            let claims = sharing::claims_on(cluster.client(), namespace, &spec.crd.kind, name)
+                .await
+                .map_err(|e| format!("cannot read the claims on the instance: {e}"))?;
+            let (lists, problems) = sharing::aggregated(tenancy, &instance, &deps, &claims);
+            for (claim, why) in problems {
+                unlisted.push(format!("the claim {claim} adds no entry to a list: {why}"));
+            }
+            lists
+        }
+        None => Lists::default(),
+    };
+    let instance = match secret_parameters(&cluster, &renderer, spec, &instance).await? {
         Ok(filled) if request.show_secrets => filled,
         Ok(filled) => masked(&renderer, filled),
         Err(note) => {
@@ -92,33 +160,58 @@ pub async fn render(request: &Request) -> Result<Rendering, String> {
             });
         }
     };
-    let found = appbahn_template::secrets::contracts(&spec, |name| contracts.get(name))
-        .map_err(|r| format!("the template {template_name}: {r}"))?;
-    let secret_keys = secret_outputs(&spec, &found);
+    let found =
+        appbahn_template::secrets::contracts(spec, |name| contracts.get(name)).map_err(fault)?;
+    let secret_keys = secret_outputs(spec, &found);
     let mut run = Run {
         cluster: &cluster,
-        templates: &templates,
         renderer: &renderer,
-        deps: Value::Null,
+        deps,
+        lists,
         namespace: instance["metadata"]["namespace"]
             .as_str()
             .unwrap_or_default()
             .to_owned(),
         instance: &instance,
-        template: template_name,
-        contracts: &contracts,
+        template: template_name.clone(),
         show_secrets: request.show_secrets,
         secrets: Secrets::new(),
+        applied: Applied::default(),
         rendering: Rendering::default(),
     };
-    if run.deps(&spec).await?
-        && let Some(observed) = run.manifests().await?
+    if let Some(observed) = run.manifests().await?
         && !renderer.provides().is_empty()
         && let Some(observed) = run.ready(observed)
     {
         run.outputs(&observed, &secret_keys).await?;
     }
+    run.rendering.notes.extend(unlisted);
     Ok(run.rendering)
+}
+
+/// Masks each value that fills a slot or a reference whose key its
+/// contract, among `contracts` by object name, marks secret or does not
+/// define.
+fn mask_given(given: &mut Given, contracts: &BTreeMap<String, ContractSpec>) {
+    for (contract, outputs) in given.outputs_mut() {
+        let keys = ContractRef::parse(contract)
+            .ok()
+            .and_then(|c| contracts.get(&c.object_name()));
+        for (key, value) in outputs.iter_mut() {
+            let shown = keys.is_some_and(|c| c.keys.iter().any(|k| k.name == *key && !k.secret));
+            if !shown {
+                MASKED.clone_into(value);
+            }
+        }
+    }
+}
+
+/// A template in the cluster, as JSON, as its type.
+fn typed(template: &Value) -> Result<ResourceTemplate, serde_json::Error> {
+    let mut value = template.clone();
+    value["apiVersion"] = json!(ResourceTemplate::api_version(&()));
+    value["kind"] = json!(ResourceTemplate::kind(&()));
+    serde_json::from_value(value)
 }
 
 /// The key of a secret parameter the instance sets in its spec, if it sets
@@ -220,12 +313,9 @@ fn read_instance(file: &Path) -> Result<Value, String> {
     Ok(value)
 }
 
-/// The name and spec of the template in the cluster that generates the
-/// instance's kind, once the controller accepted its current generation.
-fn template_of(
-    templates: &[Value],
-    instance: &Value,
-) -> Result<(String, ResourceTemplateSpec), String> {
+/// The template in the cluster that generates the instance's kind, once
+/// the controller accepted its current generation.
+fn template_of(templates: &[Value], instance: &Value) -> Result<ResourceTemplate, String> {
     let api_version = instance["apiVersion"].as_str().unwrap_or_default();
     let kind = instance["kind"].as_str().unwrap_or_default();
     let generating: Vec<&Value> = templates
@@ -281,9 +371,7 @@ fn template_of(
             ));
         }
     }
-    let spec = serde_json::from_value(template["spec"].clone())
-        .map_err(|e| format!("the template {name} is not a ResourceTemplate: {e}"))?;
-    Ok((name, spec))
+    typed(template).map_err(|e| format!("the template {name} is not a ResourceTemplate: {e}"))
 }
 
 /// The instance as the controller would read it from the API server: in
@@ -312,132 +400,26 @@ async fn stored(
 /// One render of an instance, as one reconcile of the controller.
 struct Run<'a> {
     cluster: &'a Cluster,
-    /// Every template in the cluster.
-    templates: &'a [Value],
     renderer: &'a Renderer,
     instance: &'a Value,
     /// What fills the instance's slots.
     deps: Value,
+    /// The entries the claims on the instance add to its objects' lists.
+    lists: Lists,
     namespace: String,
     /// The template's name, which every object is labelled with.
     template: String,
-    /// Every `Contract` in the cluster, by its object name.
-    contracts: &'a BTreeMap<String, ContractSpec>,
     /// Whether secret values show instead of being masked.
     show_secrets: bool,
     /// The Secrets read so far, by the name `secret()` was called with.
     secrets: Secrets,
+    /// What was rendered so far, which decides the Secrets `secret()` may
+    /// read.
+    applied: Applied,
     rendering: Rendering,
 }
 
 impl Run<'_> {
-    /// Reads what fills the instance's slots, and what its reference
-    /// parameters name, from their binding Secrets in the cluster, as `deps`
-    /// and `refs`; returns whether every slot is filled and every binding
-    /// Secret there, as the controller waits for them before an instance
-    /// first renders.
-    async fn deps(&mut self, spec: &ResourceTemplateSpec) -> Result<bool, String> {
-        let entries = slots::entries(&spec.requires, self.instance);
-        for slot in slots::unfilled(&spec.requires, &entries) {
-            self.rendering
-                .notes
-                .push(format!("the slot {slot:?} is not filled"));
-        }
-        let mut filled = Vec::new();
-        for entry in entries {
-            let declared = slots::declared(&spec.requires, &entry.slot);
-            let contract = match declared.and_then(|s| s.contract.as_deref()) {
-                Some(contract) => ContractRef::parse(contract).ok(),
-                // The slot `*` takes the one contract the resource's
-                // template provides.
-                None => match provided(self.templates, &entry.kind) {
-                    Ok(contract) => contract,
-                    Err(why) => {
-                        self.fail(format!("the {} is filled by {why}", entry.place()));
-                        continue;
-                    }
-                },
-            };
-            let name = contract
-                .as_ref()
-                .map(|c| c.name.as_str())
-                .unwrap_or_default();
-            let binding = names::binding_secret(&entry.name, name);
-            let outputs = self.binding(&binding, contract.as_ref()).await?;
-            if outputs.is_none() {
-                self.rendering.notes.push(format!(
-                    "the {} waits for {} {}: its binding Secret {binding} is not in the cluster",
-                    entry.place(),
-                    entry.kind,
-                    entry.name
-                ));
-            }
-            filled.push((
-                entry,
-                Filled {
-                    outputs,
-                    binding_secret: binding,
-                },
-            ));
-        }
-        let parameters = spec.parameters.clone().unwrap_or(Value::Null);
-        let mut given = Vec::new();
-        for reference in refs::references(&parameters, &self.instance["spec"]) {
-            let contract = ContractRef::parse(&reference.contract).ok();
-            let name = contract
-                .as_ref()
-                .map(|c| c.name.as_str())
-                .unwrap_or_default();
-            let binding = names::binding_secret(&reference.name, name);
-            let outputs = self.binding(&binding, contract.as_ref()).await?;
-            if outputs.is_none() {
-                self.rendering.notes.push(format!(
-                    "the {} waits for {} of {}: its binding Secret {binding} is not in the cluster",
-                    reference.place(),
-                    reference.name,
-                    reference.contract,
-                ));
-            }
-            given.push((
-                reference,
-                Filled {
-                    outputs,
-                    binding_secret: binding,
-                },
-            ));
-        }
-        self.deps = refs::with_refs(
-            slots::value(&spec.requires, &filled),
-            refs::value(&refs::contracts(&parameters), &given),
-        );
-        Ok(self.rendering.notes.is_empty())
-    }
-
-    /// The outputs in the binding Secret `name` of a resource that provides
-    /// `contract`, if the cluster has it, with the values the contract
-    /// marks secret, or does not define, masked unless they are asked for.
-    async fn binding(
-        &self,
-        name: &str,
-        contract: Option<&ContractRef>,
-    ) -> Result<Option<BTreeMap<String, String>>, String> {
-        let keys = contract.and_then(|c| self.contracts.get(&c.object_name()));
-        let shown = |key: &str| {
-            self.show_secrets
-                || keys.is_some_and(|c| c.keys.iter().any(|k| k.name == key && !k.secret))
-        };
-        Ok(self.secret(name).await?.map(|found| {
-            let mut keys = secret_keys(&found);
-            keys.remove("type");
-            for (key, value) in &mut keys {
-                if !shown(key) {
-                    MASKED.clone_into(value);
-                }
-            }
-            keys
-        }))
-    }
-
     /// Renders each manifest in the controller's order; a manifest that
     /// cannot render holds back the ones that read it, not the others.
     /// Returns the objects as the cluster would have them, by manifest id,
@@ -463,7 +445,12 @@ impl Run<'_> {
                 })
                 .await?;
             let rendered = match rendered {
-                Ok(rendered) => rendered,
+                Ok(mut rendered) => {
+                    for object in &mut rendered {
+                        sharing::fill(&self.lists, id, &mut object.object, Timestamp::now());
+                    }
+                    rendered
+                }
                 Err(problem) => {
                     self.problem(&problem);
                     blocked.push(id.to_owned());
@@ -489,6 +476,7 @@ impl Run<'_> {
                 match prepared {
                     Ok(prepared) => {
                         let live = self.live(&prepared).await?;
+                        self.applied.note(&live);
                         lives.insert(object.key.clone().unwrap_or_default(), live);
                         self.rendering.objects.push(prepared);
                         applied.push(entry);
@@ -615,26 +603,34 @@ impl Run<'_> {
 
     /// Reads the Secret `name` of the instance's namespace: one the
     /// template rendered, as the controller reads it once applied; else the
-    /// cluster's.
+    /// cluster's, when an object the instance renders owns it, as the
+    /// controller allows.
     async fn read(&self, name: &str) -> Result<Read, String> {
         let rendered = self.rendering.objects.iter().find(|o| {
             o["apiVersion"] == "v1" && o["kind"] == "Secret" && o["metadata"]["name"] == name
         });
         let secret = match rendered {
             Some(object) => self.live(object).await?,
-            None => match self.secret(name).await? {
-                Some(secret) => secret,
-                None => return Ok(Read::Missing),
-            },
+            None => {
+                let Some(secret) = self
+                    .cluster
+                    .get("v1", "Secret", &self.namespace, name)
+                    .await?
+                else {
+                    return Ok(Read::Missing);
+                };
+                let owners = secret["metadata"]["ownerReferences"].as_array();
+                let uids = owners
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|o| o["uid"].as_str());
+                if let Some(why) = self.applied.refusal(name, uids) {
+                    return Ok(Read::NotAllowed(why));
+                }
+                secret
+            }
         };
         Ok(Read::Found(secret_keys(&secret)))
-    }
-
-    /// The Secret `name` of the instance's namespace, if the cluster has it.
-    async fn secret(&self, name: &str) -> Result<Option<Value>, String> {
-        self.cluster
-            .get("v1", "Secret", &self.namespace, name)
-            .await
     }
 
     /// An object as the cluster would have it once applied: what the
@@ -663,36 +659,6 @@ impl Run<'_> {
     fn fail(&mut self, message: String) {
         self.rendering.failed = true;
         self.rendering.notes.push(message);
-    }
-}
-
-/// The one contract the accepted template of `kind` provides, or what is
-/// wrong with the kind for a slot that takes any contract.
-fn provided(templates: &[Value], kind: &str) -> Result<Option<ContractRef>, String> {
-    let providing: Vec<&Value> = templates
-        .iter()
-        .filter(|t| {
-            t["spec"]["crd"]["kind"] == kind
-                && t["status"]["conditions"].as_array().is_some_and(|cs| {
-                    cs.iter()
-                        .any(|c| c["type"] == "Accepted" && c["status"] == "True")
-                })
-                && t["spec"]["provides"]
-                    .as_array()
-                    .is_some_and(|p| !p.is_empty())
-        })
-        .collect();
-    match providing.as_slice() {
-        [one] => match one["spec"]["provides"].as_array().map(Vec::as_slice) {
-            Some([contract]) => Ok(ContractRef::parse(contract.as_str().unwrap_or_default()).ok()),
-            _ => Err(format!(
-                "the kind {kind}, whose template provides several contracts"
-            )),
-        },
-        [] => Err(format!(
-            "the kind {kind}, which no accepted template that provides a contract generates"
-        )),
-        _ => Err(format!("the kind {kind}, which several templates generate")),
     }
 }
 
@@ -759,7 +725,8 @@ mod tests {
                      "templateVersion": "1.0.0",
                      "provides": provides},
             "status": {"conditions": [{"type": "Accepted", "status": if accepted { "True" } else { "False" },
-                                       "observedGeneration": 2, "message": "refused"}]},
+                                       "observedGeneration": 2, "message": "refused",
+                                       "lastTransitionTime": "2026-01-01T00:00:00Z"}]},
         })
     }
 
@@ -773,8 +740,8 @@ mod tests {
             template("db", "Db", &[], true),
             template("queue", "Queue", &[], true),
         ];
-        let (name, _) = template_of(&templates, &instance("Queue")).expect("a template");
-        assert_eq!(name, "queue");
+        let found = template_of(&templates, &instance("Queue")).expect("a template");
+        assert_eq!(found.metadata.name.as_deref(), Some("queue"));
         let missing = template_of(&templates, &instance("Cache")).expect_err("no template");
         assert!(missing.contains("no ResourceTemplate"), "{missing}");
     }
@@ -788,21 +755,6 @@ mod tests {
         stale["metadata"]["generation"] = json!(3);
         let unchecked = template_of(&[stale], &instance("Db")).expect_err("not checked yet");
         assert!(unchecked.contains("has not checked"), "{unchecked}");
-    }
-
-    #[test]
-    fn a_slot_of_any_contract_takes_the_one_its_kind_provides() {
-        let templates = [
-            template("db", "Db", &["postgresql/v1"], true),
-            template("pair", "Pair", &["a/v1", "b/v1"], true),
-            template("off", "Off", &["c/v1"], false),
-        ];
-        assert_eq!(
-            provided(&templates, "Db").map(|c| c.map(|c| c.object_name())),
-            Ok(Some("postgresql-v1".to_owned()))
-        );
-        assert!(provided(&templates, "Pair").is_err());
-        assert!(provided(&templates, "Off").is_err());
     }
 
     #[test]

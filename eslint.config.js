@@ -53,4 +53,10 @@ export default ts.config(
       ],
     },
   },
+  {
+    // Draws the markup Lucide's own component made for an icon, never text
+    // from a person or the backend.
+    files: ["packages/design/src/Glyph.svelte"],
+    rules: { "svelte/no-at-html-tags": "off" },
+  },
 );

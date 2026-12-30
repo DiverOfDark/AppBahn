@@ -19,14 +19,7 @@ pub struct Claim {
 pub fn winner(claims: &[Claim]) -> String {
     claims
         .iter()
-        .min_by(|a, b| {
-            (!a.owns_crd, a.created.is_none(), a.created, &a.name).cmp(&(
-                !b.owns_crd,
-                b.created.is_none(),
-                b.created,
-                &b.name,
-            ))
-        })
+        .min_by_key(|c| (!c.owns_crd, c.created.is_none(), c.created, &c.name))
         .map(|c| c.name.clone())
         .unwrap_or_default()
 }

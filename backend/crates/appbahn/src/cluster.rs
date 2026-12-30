@@ -1,13 +1,14 @@
 //! What `appbahn render` reads from a cluster: its templates and contracts,
-//! the instance as the API server would store it, and the objects and
-//! Secrets of the instance's namespace. It only reads: the instance goes
-//! through a server-side dry run, which stores nothing.
+//! the instance as the API server would store it, the kinds it serves, and
+//! the objects and Secrets of the instance's namespace. It only reads: the
+//! instance goes through a server-side dry run, which stores nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Mutex;
 
-use appbahn_api::{Contract, ContractSpec, ResourceTemplate};
+use appbahn_api::{Contract, ContractSpec, RequiredCrd, ResourceTemplate};
+use appbahn_controller::requirements::Served;
 use k8s_openapi::api::core::v1::Namespace;
 use kube::api::{ApiResource, DynamicObject, GroupVersionKind, ListParams, Patch, PatchParams};
 use kube::config::{KubeConfigOptions, Kubeconfig};
@@ -68,6 +69,29 @@ impl Cluster {
     /// The namespace of the kubeconfig's context.
     pub fn namespace(&self) -> &str {
         &self.namespace
+    }
+
+    /// The client, for what reads the cluster as the controller does.
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// The kinds of `required` the cluster serves.
+    pub async fn served(&self, required: &[RequiredCrd]) -> Result<BTreeSet<Served>, String> {
+        let mut served = BTreeSet::new();
+        for kind in required {
+            let Some((group, version)) = kind.group_version() else {
+                continue;
+            };
+            if self
+                .resource(&kind.api_version, &kind.kind)
+                .await?
+                .is_some()
+            {
+                served.insert((group.to_owned(), version.to_owned(), kind.kind.clone()));
+            }
+        }
+        Ok(served)
     }
 
     /// Every `ResourceTemplate`, as JSON.

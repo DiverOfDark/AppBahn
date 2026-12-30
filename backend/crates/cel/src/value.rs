@@ -262,7 +262,7 @@ impl Value {
             (Type::Uint, Json::Number(n)) => Value::Uint(n.as_u64().ok_or_else(wrong)?),
             (Type::Double, Json::Number(n)) => Value::Double(n.as_f64().ok_or_else(wrong)?),
             (Type::String, Json::String(s)) => Value::String(s.clone()),
-            (Type::Bytes, Json::String(s)) => Value::Bytes(base64_decode(s).ok_or_else(wrong)?),
+            (Type::Bytes, Json::String(s)) => Value::Bytes(BASE64.decode(s).map_err(|_| wrong())?),
             (Type::Timestamp, Json::String(s)) => Value::Timestamp(Timestamp::parse(s)?),
             (Type::Duration, Json::String(s)) => Value::Duration(Duration::parse(s)?),
             (Type::List(item), Json::Array(items)) => Value::List(
@@ -310,7 +310,7 @@ impl Value {
                 .map(Json::Number)
                 .ok_or_else(|| ValueError::new(format!("{d} is not a JSON number")))?,
             Value::String(s) => Json::String(s.clone()),
-            Value::Bytes(b) => Json::String(base64_encode(b)),
+            Value::Bytes(b) => Json::String(BASE64.encode(b)),
             Value::List(items) => {
                 Json::Array(items.iter().map(Value::to_json).collect::<Result<_, _>>()?)
             }
@@ -456,12 +456,8 @@ fn double_literal(d: f64) -> String {
             "double(\"-Infinity\")".into()
         };
     }
-    let text = format!("{d:?}");
-    if text.contains(['.', 'e', 'E']) {
-        text
-    } else {
-        format!("{text}.0")
-    }
+    // A finite double's debug form always has a `.` or an exponent.
+    format!("{d:?}")
 }
 
 /// A CEL string literal.
@@ -485,22 +481,13 @@ pub(crate) fn quote(text: &str) -> String {
     s
 }
 
-/// Standard base64: written with padding, read with or without it.
+/// Standard base64, as JSON holds bytes: written with padding, read with or
+/// without it, refusing any other character and bits left over that a
+/// canonical encoding does not have.
 const BASE64: GeneralPurpose = GeneralPurpose::new(
     &STANDARD,
     GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
 );
-
-/// Standard base64 with padding, as JSON holds bytes.
-fn base64_encode(bytes: &[u8]) -> String {
-    BASE64.encode(bytes)
-}
-
-/// Standard base64, padded or not; `None` for any other character, or for
-/// bits left over that a canonical encoding does not have.
-fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    BASE64.decode(text).ok()
-}
 
 #[cfg(test)]
 mod tests {
@@ -614,12 +601,12 @@ mod tests {
             (b"foo", "Zm9v"),
             (b"\xff\xfe\xfd\xfc", "//79/A=="),
         ] {
-            assert_eq!(base64_encode(bytes), text);
-            assert_eq!(base64_decode(text).as_deref(), Some(bytes));
+            assert_eq!(BASE64.encode(bytes), text);
+            assert_eq!(BASE64.decode(text).ok().as_deref(), Some(bytes));
         }
-        assert_eq!(base64_decode("Zg").as_deref(), Some(&b"f"[..]));
+        assert_eq!(BASE64.decode("Zg").ok().as_deref(), Some(&b"f"[..]));
         for bad in ["Z", "Zh==", "Zg===", "Z-==", "é"] {
-            assert_eq!(base64_decode(bad), None, "{bad}");
+            assert_eq!(BASE64.decode(bad).ok(), None, "{bad}");
         }
     }
 }

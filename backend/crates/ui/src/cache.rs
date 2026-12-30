@@ -8,7 +8,10 @@
 //! templates observe, the metadata and status of the objects of the custom
 //! kinds templates render, such as a database operator's cluster, the
 //! cluster's events, and cert-manager's Certificates, when cert-manager is
-//! installed. Every person's reads come from here,
+//! installed, the projects, the reclaim policy of each
+//! PersistentVolume, and each namespace's saved canvas layout, the one
+//! ConfigMap of that name, watched by its name alone so no other ConfigMap is
+//! read. Every person's reads come from here,
 //! filtered by their access reviews, so the API server's load does not grow
 //! with the number of people signed in. Secrets are never watched.
 
@@ -18,11 +21,13 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use appbahn_api::{
-    ACCEPTED, GENERATED_FROM, MANAGED_BY, MANAGER, ResourceClaim, ResourceGrant, ResourceTemplate,
-    TEMPLATE_LABEL,
+    ACCEPTED, GENERATED_FROM, MANAGED_BY, MANAGER, Project, ResourceClaim, ResourceGrant,
+    ResourceTemplate, TEMPLATE_LABEL,
 };
 use futures::{FutureExt, Stream, StreamExt};
-use k8s_openapi::api::core::v1::{Event, Namespace};
+use k8s_openapi::api::core::v1::{
+    ConfigMap, Event, LimitRange, Namespace, PersistentVolume, PersistentVolumeSpec, ResourceQuota,
+};
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
 use kube::api::{ApiResource, DynamicObject, GroupVersionKind};
 use kube::core::PartialObjectMeta;
@@ -44,6 +49,12 @@ pub struct Cache {
     kinds: Arc<Mutex<HashMap<String, Kind>>>,
     grants: Store<ResourceGrant>,
     claims: Store<ResourceClaim>,
+    projects: Store<Project>,
+    /// The ResourceQuotas and LimitRanges of every namespace.
+    quotas: Store<ResourceQuota>,
+    limit_ranges: Store<LimitRange>,
+    /// The PersistentVolumes, each with its name and reclaim policy only.
+    volumes: Store<PersistentVolume>,
     /// The workloads in every namespace, by kind: the stores of [`KINDS`],
     /// in order.
     workloads: Arc<Vec<Store<DynamicObject>>>,
@@ -58,6 +69,8 @@ pub struct Cache {
     rendered: Arc<Mutex<HashMap<GroupKind, Followed<DynamicObject>>>>,
     /// The events of every namespace.
     events: Store<Event>,
+    /// The saved canvas layout of every namespace that has one.
+    layouts: Store<ConfigMap>,
     /// The namespaces that hold an instance: a change to a workload
     /// elsewhere is not announced.
     with_instances: Arc<RwLock<HashSet<String>>>,
@@ -134,7 +147,12 @@ impl Cache {
         let (generated, generated_writer) = reflector::store();
         let (grants, grant_writer) = reflector::store();
         let (claims, claim_writer) = reflector::store();
+        let (projects, project_writer) = reflector::store();
+        let (quotas, quota_writer) = reflector::store();
+        let (limit_ranges, limit_range_writer) = reflector::store();
+        let (volumes, volume_writer) = reflector::store();
         let (events, event_writer) = reflector::store();
+        let (layouts, layout_writer) = reflector::store();
         let workload_writers: Vec<_> = KINDS
             .iter()
             .map(|shape| reflector::store::Writer::new(shape.resource()))
@@ -153,11 +171,16 @@ impl Cache {
             kinds: Arc::new(Mutex::new(HashMap::new())),
             grants,
             claims,
+            projects,
+            quotas,
+            limit_ranges,
+            volumes,
             workloads: Arc::new(workload_writers.iter().map(|w| w.as_reader()).collect()),
             walked: Arc::new(walked_writers.iter().map(|w| w.as_reader()).collect()),
             observed: Arc::new(Mutex::new(HashMap::new())),
             rendered: Arc::new(Mutex::new(HashMap::new())),
             events,
+            layouts,
             with_instances: Arc::new(RwLock::new(HashSet::new())),
             certificates: certificate_writer.as_reader(),
             certificates_served: Arc::new(AtomicBool::new(false)),
@@ -166,6 +189,50 @@ impl Cache {
         };
         cache.follow_every(&client, grant_writer);
         cache.follow_every(&client, claim_writer);
+        cache.follow_every(&client, project_writer);
+        cache.follow_every(&client, quota_writer);
+        cache.follow_every(&client, limit_range_writer);
+        // Of a PersistentVolume, what a namespace's deletion leaves of it.
+        let volume_events = reflector::reflector(
+            volume_writer,
+            watcher(
+                Api::<PersistentVolume>::all(client.clone()),
+                watcher::Config::default(),
+            )
+            .default_backoff()
+            .modify(|v| {
+                v.metadata = kube::api::ObjectMeta {
+                    name: v.metadata.name.take(),
+                    resource_version: v.metadata.resource_version.take(),
+                    uid: v.metadata.uid.take(),
+                    ..kube::api::ObjectMeta::default()
+                };
+                v.spec = Some(PersistentVolumeSpec {
+                    persistent_volume_reclaim_policy: v
+                        .spec
+                        .take()
+                        .and_then(|s| s.persistent_volume_reclaim_policy),
+                    ..PersistentVolumeSpec::default()
+                });
+                v.status = None;
+            }),
+        );
+        let this = cache.clone();
+        tokio::spawn(async move { this.follow(volume_events, |_| {}).await });
+        // Of the ConfigMaps, only those named as the canvas's layout: the
+        // UI may read no other.
+        let layout_events = reflector::reflector(
+            layout_writer,
+            watcher(
+                Api::<ConfigMap>::all(client.clone()),
+                watcher::Config::default()
+                    .fields(&format!("metadata.name={}", crate::layout::NAME)),
+            )
+            .default_backoff()
+            .modify(|m| m.metadata.managed_fields = None),
+        );
+        let this = cache.clone();
+        tokio::spawn(async move { this.follow(layout_events, |_| {}).await });
         // The events of every namespace, announced as workloads are: only
         // in a namespace that holds an instance.
         let event_stream = reflector::reflector(
@@ -414,11 +481,34 @@ impl Cache {
         let _ = self.templates.wait_until_ready().await;
     }
 
+    /// The saved canvas layout of `namespace`, when it has one.
+    pub fn layout(&self, namespace: &str) -> Option<Arc<ConfigMap>> {
+        self.layouts
+            .get(&ObjectRef::new(crate::layout::NAME).within(namespace))
+    }
+
     /// Every template.
     pub fn templates(&self) -> Vec<Arc<ResourceTemplate>> {
         let mut all = self.templates.state();
         all.sort_by_key(|t| t.name_any());
         all
+    }
+
+    /// Every project, by name.
+    pub fn projects(&self) -> Vec<Arc<Project>> {
+        let mut all = self.projects.state();
+        all.sort_by_key(|p| p.name_any());
+        all
+    }
+
+    /// Every ResourceQuota.
+    pub fn quotas(&self) -> Vec<Arc<ResourceQuota>> {
+        self.quotas.state()
+    }
+
+    /// Every LimitRange.
+    pub fn limit_ranges(&self) -> Vec<Arc<LimitRange>> {
+        self.limit_ranges.state()
     }
 
     /// The names of the cluster's namespaces, sorted.
@@ -559,52 +649,16 @@ impl Cache {
     /// Follows the metadata of the kinds accepted templates observe, each
     /// once the cluster serves it, and stops following the others.
     fn sync_observed(&self, client: &Client) {
-        let wanted: HashSet<(String, String)> = self
-            .templates
-            .state()
-            .iter()
-            .filter(|t| accepted(t))
-            .flat_map(|t| {
-                t.spec
-                    .observed_kinds()
-                    .map(|(group, kind)| (group.to_owned(), kind.to_owned()))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        let templates = self.templates.state();
+        let wanted = observed_kinds(templates.iter().filter(|t| accepted(t)));
         let mut observed = self.observed.lock().expect("the observed kinds lock");
-        let before = observed.len();
-        observed.retain(|kind, _| wanted.contains(kind));
-        if observed.len() != before {
-            self.changes.send_modify(|n| *n += 1);
-        }
-        for (group, kind) in wanted {
-            if observed.contains_key(&(group.clone(), kind.clone())) {
-                continue;
-            }
-            let store = Arc::new(OnceLock::new());
-            let this = self.clone();
-            let client = client.clone();
-            let found = store.clone();
-            let (g, k) = (group.clone(), kind.clone());
-            let crds_changed = self.crds_changed.clone();
-            let task = tokio::spawn(async move {
-                let resource = served(&client, &g, &k, &crds_changed).await;
-                let writer = reflector::store::Writer::new(resource.clone());
-                let _ = found.set((resource.clone(), writer.as_reader()));
-                let events = reflector::reflector(
-                    writer,
-                    watcher(
-                        Api::<PartialObjectMeta<DynamicObject>>::all_with(client, &resource),
-                        watcher::Config::default(),
-                    )
-                    .default_backoff()
-                    .modify(|m| m.metadata.managed_fields = None),
-                );
-                this.follow_workloads(events).await;
-            });
-            tracing::debug!(%group, %kind, "following an observed kind");
-            observed.insert((group, kind), Followed { store, task });
-        }
+        self.follow_kinds(
+            client,
+            &mut observed,
+            wanted,
+            |m| m.metadata.managed_fields = None,
+            "an observed kind",
+        );
     }
 
     /// Follows the metadata and status of the custom kinds accepted
@@ -617,15 +671,7 @@ impl Cache {
             .into_iter()
             .filter(|t| accepted(t))
             .collect();
-        let observed: HashSet<(String, String)> = templates
-            .iter()
-            .flat_map(|t| {
-                t.spec
-                    .observed_kinds()
-                    .map(|(g, k)| (g.to_owned(), k.to_owned()))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        let observed = observed_kinds(&templates);
         let held = |group: &str, kind: &str| {
             KINDS.iter().any(|s| s.group == group && s.kind == kind)
                 || WALKED.iter().any(|w| w.0 == group && w.2 == kind)
@@ -647,13 +693,40 @@ impl Cache {
             })
             .collect();
         let mut rendered = self.rendered.lock().expect("the rendered kinds lock");
-        let before = rendered.len();
-        rendered.retain(|kind, _| wanted.contains(kind));
-        if rendered.len() != before {
+        self.follow_kinds(
+            client,
+            &mut rendered,
+            wanted,
+            workloads::status_only,
+            "a rendered kind",
+        );
+    }
+
+    /// Follows each kind of `wanted` in `followed`, once the cluster serves
+    /// it, each object trimmed by `trim`, and stops following the others.
+    fn follow_kinds<K>(
+        &self,
+        client: &Client,
+        followed: &mut HashMap<GroupKind, Followed<K>>,
+        wanted: HashSet<GroupKind>,
+        trim: fn(&mut K),
+        what: &str,
+    ) where
+        K: kube::Resource<DynamicType = ApiResource>
+            + Clone
+            + serde::de::DeserializeOwned
+            + std::fmt::Debug
+            + Send
+            + Sync
+            + 'static,
+    {
+        let before = followed.len();
+        followed.retain(|kind, _| wanted.contains(kind));
+        if followed.len() != before {
             self.changes.send_modify(|n| *n += 1);
         }
         for (group, kind) in wanted {
-            if rendered.contains_key(&(group.clone(), kind.clone())) {
+            if followed.contains_key(&(group.clone(), kind.clone())) {
                 continue;
             }
             let store = Arc::new(OnceLock::new());
@@ -669,32 +742,29 @@ impl Cache {
                 let events = reflector::reflector(
                     writer,
                     watcher(
-                        Api::<DynamicObject>::all_with(client, &resource),
+                        Api::<K>::all_with(client, &resource),
                         watcher::Config::default(),
                     )
                     .default_backoff()
-                    .modify(workloads::status_only),
+                    .modify(trim),
                 );
                 this.follow_workloads(events).await;
             });
-            tracing::debug!(%group, %kind, "following a rendered kind");
-            rendered.insert((group, kind), Followed { store, task });
+            tracing::debug!(%group, %kind, "following {what}");
+            followed.insert((group, kind), Followed { store, task });
         }
     }
+}
 
-    /// The plural of a custom kind templates render, once the cache holds
-    /// its objects: the first list of its objects is in.
-    pub fn rendered_plural(&self, group: &str, kind: &str) -> Option<String> {
-        let rendered = self.rendered.lock().expect("the rendered kinds lock");
-        let (resource, store) = rendered
-            .get(&(group.to_owned(), kind.to_owned()))?
-            .store()?;
-        store
-            .wait_until_ready()
-            .now_or_never()
-            .is_some_and(|r| r.is_ok())
-            .then_some(resource.plural)
-    }
+/// The kinds `templates` observe.
+fn observed_kinds<'a>(
+    templates: impl IntoIterator<Item = &'a Arc<ResourceTemplate>>,
+) -> HashSet<GroupKind> {
+    templates
+        .into_iter()
+        .flat_map(|t| t.spec.observed_kinds())
+        .map(|(group, kind)| (group.to_owned(), kind.to_owned()))
+        .collect()
 }
 
 /// Where the cluster serves `kind` of `group`, once it does: until then it
@@ -756,6 +826,12 @@ impl crate::instances::Related for Cache {
             .collect();
         all.sort_by_key(|c| c.name_any());
         all
+    }
+
+    fn reclaim_policy(&self, volume: &str) -> Option<String> {
+        self.volumes
+            .get(&ObjectRef::new(volume))
+            .and_then(|v| v.spec.as_ref()?.persistent_volume_reclaim_policy.clone())
     }
 
     fn namespace_labels(&self) -> BTreeMap<String, BTreeMap<String, String>> {
@@ -821,7 +897,15 @@ impl crate::instances::Related for Cache {
     }
 
     fn rendered_plural(&self, group: &str, kind: &str) -> Option<String> {
-        Cache::rendered_plural(self, group, kind)
+        let rendered = self.rendered.lock().expect("the rendered kinds lock");
+        let (resource, store) = rendered
+            .get(&(group.to_owned(), kind.to_owned()))?
+            .store()?;
+        store
+            .wait_until_ready()
+            .now_or_never()
+            .is_some_and(|r| r.is_ok())
+            .then_some(resource.plural)
     }
 
     fn events(&self, namespace: &str) -> Vec<Arc<Event>> {

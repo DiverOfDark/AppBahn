@@ -23,7 +23,7 @@ use utoipa::ToSchema;
 
 use crate::access::Question;
 use crate::instances::Related;
-use crate::workloads::{Around, DEPTH, Health, Node, Shape, Tree};
+use crate::workloads::{Around, DEPTH, Health, Node, Shape, Tree, condition, text};
 
 /// How many events the panel shows, the newest.
 pub const EVENTS: usize = 100;
@@ -420,18 +420,6 @@ fn state(item: &Item<'_>, related: &impl Related) -> (Option<Health>, String, St
         None if node.metadata_only() => (None, String::new(), String::new()),
         None => conditions(&value),
     }
-}
-
-fn text(v: &Value) -> &str {
-    v.as_str().unwrap_or_default()
-}
-
-/// The condition `type_` of an object's status.
-fn condition<'a>(object: &'a Value, type_: &str) -> Option<&'a Value> {
-    object["status"]["conditions"]
-        .as_array()?
-        .iter()
-        .find(|c| c["type"] == type_)
 }
 
 /// A pod: Degraded when a container cannot run or it failed, Healthy when

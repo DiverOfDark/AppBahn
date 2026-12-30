@@ -222,14 +222,6 @@ export function segments(line: string): Segment[] {
   return out;
 }
 
-/** The line's text as shown: its escape sequences and control characters
- * gone. */
-export function plain(line: string): string {
-  return segments(line)
-    .map((s) => s.text)
-    .join("");
-}
-
 /** The runs cut further at each match of `needle`, in lower case, so the
  * matches can be marked. */
 export function marked(runs: Segment[], needle: string): Part[] {

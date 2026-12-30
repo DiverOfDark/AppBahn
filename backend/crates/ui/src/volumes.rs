@@ -46,6 +46,11 @@ pub struct Volume {
     /// The PersistentVolume it is bound to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume: Option<String>,
+    /// Whether its PersistentVolume outlives it, its reclaim policy being
+    /// `Retain`, as deleting its namespace leaves it; known when it is read
+    /// live and the cluster holds its PersistentVolume.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retained: Option<bool>,
 }
 
 /// The volumes of an instance whose status lists `listed` and whose walk
@@ -93,6 +98,7 @@ fn from_status(v: VolumeStatus) -> Volume {
         phase: None,
         health: None,
         volume: v.volume,
+        retained: None,
     }
 }
 

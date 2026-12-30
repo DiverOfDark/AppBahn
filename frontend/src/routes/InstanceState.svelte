@@ -12,7 +12,7 @@
   const step: Record<InstanceState, string> = {
     ready: "",
     rendered: "Rendered",
-    waiting: "Waiting for a value",
+    waiting: "Waiting",
     failed: "Not rendered",
     pending: "",
   };

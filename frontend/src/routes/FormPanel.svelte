@@ -54,14 +54,8 @@
     padding: 0;
     border: none;
     border-left: 1px solid var(--border-strong);
+    border-radius: 0;
     background: var(--bg-surface);
-    color: var(--text-primary);
-    box-shadow: var(--shadow-float);
-  }
-
-  .form-panel::backdrop {
-    background: var(--bg-base);
-    opacity: 0.7;
   }
 
   .inner {

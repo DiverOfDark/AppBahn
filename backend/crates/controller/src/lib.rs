@@ -8,19 +8,24 @@
 //! report `RequirementsMet`, `Rendered` and `Ready`. A resource of a template
 //! with a tenancy can be granted to other namespaces, and renders a tenant
 //! for each claim on it. The UI reads the kinds accepted templates observe
-//! through one role the controller keeps.
+//! through one role the controller keeps. Each environment of a `Project`
+//! gets a namespace labelled with its project and environment.
 
 pub mod apply;
 pub mod compat;
 pub mod conflict;
 pub mod crd;
 pub mod dependencies;
+pub(crate) mod fanout;
 pub mod instances;
 pub mod observed;
+pub mod projects;
 pub mod rbac;
 pub mod reconcile;
 pub mod requirements;
+pub(crate) mod secrets;
 pub mod sharing;
+pub(crate) mod status;
 pub mod volumes;
 pub(crate) mod watching;
 
@@ -36,10 +41,10 @@ use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomRe
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{FieldsV1, ManagedFieldsEntry};
 use kube::api::{Patch, PatchParams};
 use kube::runtime::wait::{await_condition, conditions};
-use kube::{Api, Client, CustomResourceExt, Resource, ResourceExt};
+use kube::{Api, Client, CustomResourceExt, Error, Resource, ResourceExt};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// A Secret's keys and values, each value as text.
 fn secret_text(secret: Secret) -> BTreeMap<String, String> {
@@ -107,8 +112,9 @@ fn log_retry(error: &kube::Error, what: &str) {
 }
 
 /// The cluster-wide objects the controller needs before it runs: the CRDs of
-/// `ResourceTemplate`, `Contract`, `ResourceGrant` and `ResourceClaim`, and
-/// the built-in roles, each annotated
+/// `ResourceTemplate`, `Contract`, `ResourceGrant`, `ResourceClaim` and
+/// `Project`, and
+/// the built-in roles with the roles of the canvas layout, each annotated
 /// with this build's version. The controller applies them at start; `appbahn
 /// manifests` prints them, and the Helm chart holds the CRDs in its `crds/`.
 pub fn manifests() -> Vec<Value> {
@@ -117,6 +123,7 @@ pub fn manifests() -> Vec<Value> {
         Contract::crd(),
         appbahn_api::resource_grant_crd(),
         ResourceClaim::crd(),
+        appbahn_api::project_crd(),
     ]
     .into_iter()
     .map(|crd| {
@@ -129,6 +136,8 @@ pub fn manifests() -> Vec<Value> {
     out.extend(
         rbac::built_in()
             .iter()
+            .chain(&rbac::canvas_layout())
+            .chain(&[rbac::quotas()])
             .map(|r| serde_json::to_value(r).expect("the role serialises")),
     );
     for object in &mut out {
@@ -290,8 +299,60 @@ pub async fn start() -> Result<(), kube::Error> {
 pub async fn run(client: Client) -> Result<(), kube::Error> {
     install(&client).await?;
     tracing::info!("controller running");
-    reconcile::run(client).await;
+    tokio::join!(reconcile::run(client.clone()), projects::run(client));
     Ok(())
+}
+
+/// Adds each finalizer of `wanted` that is `true` to the object, and
+/// removes each that is `false`, in one write, unless it already has them
+/// as wanted.
+async fn set_finalizers<K>(api: &Api<K>, object: &K, wanted: &[(&str, bool)]) -> Result<(), Error>
+where
+    K: kube::Resource + Clone + serde::de::DeserializeOwned + std::fmt::Debug,
+{
+    let current = object.finalizers();
+    let mut finalizers: Vec<String> = current
+        .iter()
+        .filter(|f| !wanted.iter().any(|(w, on)| !on && w == f))
+        .cloned()
+        .collect();
+    for (finalizer, on) in wanted {
+        if *on && !finalizers.iter().any(|f| f == finalizer) {
+            finalizers.push((*finalizer).to_owned());
+        }
+    }
+    if finalizers == current {
+        return Ok(());
+    }
+    let patch = json!({"metadata": {
+        "finalizers": finalizers,
+        "resourceVersion": object.resource_version(),
+    }});
+    written(
+        api.patch(
+            &object.name_any(),
+            &PatchParams::default(),
+            &Patch::Merge(&patch),
+        )
+        .await,
+    )
+}
+
+/// The parameters of a create or replace by AppBahn's field manager.
+pub(crate) fn created_as_manager() -> kube::api::PostParams {
+    kube::api::PostParams {
+        field_manager: Some(appbahn_api::FIELD_MANAGER.to_owned()),
+        ..kube::api::PostParams::default()
+    }
+}
+
+/// A write's result, with an object deleted meanwhile as no error.
+pub(crate) fn written<T>(result: Result<T, Error>) -> Result<(), Error> {
+    match result {
+        Ok(_) => Ok(()),
+        Err(Error::Api(s)) if s.code == 404 => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]
@@ -310,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn the_manifests_are_the_four_crds_and_the_three_built_in_roles() {
+    fn the_manifests_are_the_five_crds_the_built_in_roles_and_their_parts() {
         let kinds: Vec<_> = manifests()
             .iter()
             .map(|m| {
@@ -328,9 +389,13 @@ mod tests {
                 "CustomResourceDefinition/contracts.appbahn.cloud",
                 "CustomResourceDefinition/resourcegrants.appbahn.cloud",
                 "CustomResourceDefinition/resourceclaims.appbahn.cloud",
+                "CustomResourceDefinition/projects.appbahn.cloud",
                 "ClusterRole/viewer",
                 "ClusterRole/developer",
                 "ClusterRole/maintainer",
+                "ClusterRole/appbahn:canvas-layout:view",
+                "ClusterRole/appbahn:canvas-layout:edit",
+                "ClusterRole/appbahn:quotas:view",
             ]
         );
     }

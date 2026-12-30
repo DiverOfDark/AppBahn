@@ -30,8 +30,8 @@ export type Provider = (found: Search | undefined) => Command[];
 
 /** The groups that always come first and last; the others come between,
  * in the order they were registered. */
-export const FIRST_GROUPS = ["Actions"];
-export const LAST_GROUPS = ["Instances", "Templates"];
+const FIRST_GROUPS = ["Actions"];
+const LAST_GROUPS = ["Instances", "Templates"];
 
 const providers: Provider[] = $state([]);
 
@@ -64,7 +64,7 @@ export interface Group {
 }
 
 /** How many matches a group shows. */
-export const SHOWN = 50;
+const SHOWN = 50;
 
 /**
  * The commands that hold every word of `query`, case ignored, in their

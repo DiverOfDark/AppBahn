@@ -160,7 +160,7 @@ pub async fn retain(
             "metadata": {"annotations": {RETAINED_FROM: origin}},
             "spec": {"persistentVolumeReclaimPolicy": RETAIN},
         });
-        patched(
+        crate::written(
             api.patch(volume, &PatchParams::default(), &Patch::Merge(&patch))
                 .await,
         )?;
@@ -186,21 +186,12 @@ pub async fn purge(client: &Client, volumes: &BTreeSet<String>) -> Result<(), Er
         }
         tracing::info!(%volume, "purging a retained volume");
         let patch = json!({"spec": {"persistentVolumeReclaimPolicy": DELETE}});
-        patched(
+        crate::written(
             api.patch(volume, &PatchParams::default(), &Patch::Merge(&patch))
                 .await,
         )?;
     }
     Ok(())
-}
-
-/// A patch's result, with an object deleted meanwhile as no error.
-fn patched<T>(result: Result<T, Error>) -> Result<(), Error> {
-    match result {
-        Ok(_) => Ok(()),
-        Err(Error::Api(s)) if s.code == 404 => Ok(()),
-        Err(e) => Err(e),
-    }
 }
 
 #[cfg(test)]

@@ -253,7 +253,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::check::reason;
+    use crate::rejection::reason;
     use crate::render::Problem;
     use crate::{Renderer, Secrets, check};
     use appbahn_api::ResourceTemplateSpec;

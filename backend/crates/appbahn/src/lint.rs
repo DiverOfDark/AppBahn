@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use appbahn_api::{Contract, ContractSpec, ResourceTemplate, ResourceTemplateSpec};
-use appbahn_template::{Checked, Rejection, Step, check, check_contracts};
+use appbahn_template::{Step, check, check_contracts};
 
 use crate::documents::{self, Document, Fault};
 
@@ -43,25 +43,6 @@ pub fn template(document: &Document) -> Result<ResourceTemplateSpec, Fault> {
     })
 }
 
-/// Checks a template as the controller does, against these contracts; a
-/// rejection is a fault at its place in the document.
-pub fn check_template(
-    document: &Document,
-    spec: &ResourceTemplateSpec,
-    contracts: &BTreeMap<String, ContractSpec>,
-) -> Result<Checked, Fault> {
-    check(spec)
-        .and_then(|checked| check_contracts(spec, |name| contracts.get(name)).map(|()| checked))
-        .map_err(|rejection| fault(document, &rejection))
-}
-
-/// A rejection of the template in `document`, at its place.
-pub fn fault(document: &Document, rejection: &Rejection) -> Fault {
-    let mut path = vec![Step::Key("spec".into())];
-    path.extend(rejection.at.iter().cloned());
-    document.fault(&path, rejection.to_string())
-}
-
 /// Checks every template in the files and returns the faults found, in the
 /// order of the files: the first of each template, and every file that
 /// cannot be read.
@@ -77,8 +58,17 @@ pub fn lint(files: &[PathBuf]) -> Vec<Fault> {
     let (contracts, invalid) = contracts(&documents);
     faults.extend(invalid);
     for document in documents.iter().filter(|d| d.is::<ResourceTemplate>()) {
-        let checked =
-            template(document).and_then(|spec| check_template(document, &spec, &contracts));
+        // Checked as the controller does; a rejection is a fault at its
+        // place in the document.
+        let checked = template(document).and_then(|spec| {
+            check(&spec)
+                .and_then(|_| check_contracts(&spec, |name| contracts.get(name)))
+                .map_err(|rejection| {
+                    let mut path = vec![Step::Key("spec".into())];
+                    path.extend(rejection.at.iter().cloned());
+                    document.fault(&path, rejection.to_string())
+                })
+        });
         if let Err(fault) = checked {
             faults.push(fault);
         }

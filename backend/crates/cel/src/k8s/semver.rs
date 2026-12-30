@@ -116,8 +116,8 @@ impl Semver {
         if parts.len() != 3 {
             return Err("No Major.Minor.Patch elements found".to_owned());
         }
-        let major = Self::parse_core(parts[0], "major")?;
-        let minor = Self::parse_core(parts[1], "minor")?;
+        let major = Self::parse_core(parts[0], "major", "Major")?;
+        let minor = Self::parse_core(parts[1], "minor", "Minor")?;
 
         let mut patch_str = parts[2];
         let mut build: Vec<&str> = Vec::new();
@@ -130,19 +130,7 @@ impl Semver {
             prerelease = patch_str[i + 1..].split('.').collect();
             patch_str = &patch_str[..i];
         }
-        if !contains_only_numbers(patch_str) {
-            return Err(format!(
-                "Invalid character(s) found in patch number {}",
-                quote(patch_str)
-            ));
-        }
-        if has_leading_zeroes(patch_str) {
-            return Err(format!(
-                "Patch number must not contain leading zeroes {}",
-                quote(patch_str)
-            ));
-        }
-        let patch = parse_u64(patch_str)?;
+        let patch = Self::parse_core(patch_str, "patch", "Patch")?;
 
         let pre = prerelease
             .into_iter()
@@ -170,7 +158,9 @@ impl Semver {
         })
     }
 
-    fn parse_core(part: &str, name: &str) -> Result<u64, String> {
+    /// The number `part`, named `name`, or `capitalised` at the start of a
+    /// message.
+    fn parse_core(part: &str, name: &str, capitalised: &str) -> Result<u64, String> {
         if !contains_only_numbers(part) {
             return Err(format!(
                 "Invalid character(s) found in {name} number {}",
@@ -178,9 +168,8 @@ impl Semver {
             ));
         }
         if has_leading_zeroes(part) {
-            let cap = if name == "major" { "Major" } else { "Minor" };
             return Err(format!(
-                "{cap} number must not contain leading zeroes {}",
+                "{capitalised} number must not contain leading zeroes {}",
                 quote(part)
             ));
         }

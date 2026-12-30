@@ -249,60 +249,9 @@ pub(crate) fn go_parse_addr(s: &[u8]) -> Result<ParsedAddr, String> {
     Err(addr_error(s, "unable to parse IP", None))
 }
 
+/// Whether `addr` is an IPv4 address mapped into IPv6, `::ffff:a.b.c.d`.
 fn is_4in6(addr: &IpAddr) -> bool {
-    match addr {
-        IpAddr::V4(_) => false,
-        IpAddr::V6(v6) => {
-            let o = v6.octets();
-            o[..10].iter().all(|b| *b == 0) && o[10] == 0xff && o[11] == 0xff
-        }
-    }
-}
-
-/// Go's `Addr.String()`: dotted IPv4, or RFC 5952 IPv6 with the longest run
-/// of two or more zero groups shortened to `::`.
-fn go_addr_string(addr: &IpAddr) -> String {
-    match addr {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            format!("{}.{}.{}.{}", o[0], o[1], o[2], o[3])
-        }
-        IpAddr::V6(v6) => {
-            if is_4in6(addr) {
-                let o = v6.octets();
-                return format!("::ffff:{}.{}.{}.{}", o[12], o[13], o[14], o[15]);
-            }
-            let seg = v6.segments();
-            let (mut zero_start, mut zero_end) = (255usize, 255usize);
-            for i in 0..8 {
-                let mut j = i;
-                while j < 8 && seg[j] == 0 {
-                    j += 1;
-                }
-                let l = j - i;
-                if l >= 2 && l > zero_end - zero_start {
-                    zero_start = i;
-                    zero_end = j;
-                }
-            }
-            let mut out = String::new();
-            let mut i = 0;
-            while i < 8 {
-                if i == zero_start {
-                    out.push_str("::");
-                    i = zero_end;
-                    if i >= 8 {
-                        break;
-                    }
-                } else if i > 0 {
-                    out.push(':');
-                }
-                out.push_str(&format!("{:x}", seg[i]));
-                i += 1;
-            }
-            out
-        }
-    }
+    matches!(addr, IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some())
 }
 
 /// Kubernetes' `parseIPAddr`.
@@ -337,7 +286,7 @@ pub fn is_ip(s: &str) -> bool {
 /// form, or the parse error.
 pub fn ip_is_canonical(s: &str) -> Result<bool, String> {
     let addr = parse_ip_addr(s)?;
-    Ok(go_addr_string(&addr) == s)
+    Ok(addr.to_string() == s)
 }
 
 /// `isCIDR(string)`.
@@ -355,22 +304,12 @@ fn bits_of(addr: &IpAddr) -> u32 {
 fn mask_addr(addr: &IpAddr, bits: u8) -> IpAddr {
     match addr {
         IpAddr::V4(v4) => {
-            let v = u32::from(*v4);
-            let mask = if bits == 0 {
-                0
-            } else {
-                u32::MAX << (32 - u32::from(bits))
-            };
-            IpAddr::V4(Ipv4Addr::from(v & mask))
+            let mask = u32::MAX.checked_shl(32 - u32::from(bits)).unwrap_or(0);
+            IpAddr::V4(Ipv4Addr::from(u32::from(*v4) & mask))
         }
         IpAddr::V6(v6) => {
-            let v = u128::from(*v6);
-            let mask = if bits == 0 {
-                0
-            } else {
-                u128::MAX << (128 - u32::from(bits))
-            };
-            IpAddr::V6(Ipv6Addr::from(v & mask))
+            let mask = u128::MAX.checked_shl(128 - u32::from(bits)).unwrap_or(0);
+            IpAddr::V6(Ipv6Addr::from(u128::from(*v6) & mask))
         }
     }
 }
@@ -391,18 +330,12 @@ impl Ip {
 
     /// `isUnspecified()`: `0.0.0.0` or `::`.
     pub fn is_unspecified(&self) -> bool {
-        match self.0 {
-            IpAddr::V4(v4) => v4 == Ipv4Addr::UNSPECIFIED,
-            IpAddr::V6(v6) => v6 == Ipv6Addr::UNSPECIFIED,
-        }
+        self.0.is_unspecified()
     }
 
     /// `isLoopback()`: `127.0.0.0/8` or `::1`.
     pub fn is_loopback(&self) -> bool {
-        match self.0 {
-            IpAddr::V4(v4) => v4.octets()[0] == 127,
-            IpAddr::V6(v6) => v6 == Ipv6Addr::LOCALHOST,
-        }
+        self.0.is_loopback()
     }
 
     /// `isLinkLocalMulticast()`: `224.0.0.0/24` or `ff02::/16` (any flags).
@@ -419,18 +352,8 @@ impl Ip {
     /// `isLinkLocalUnicast()`: `169.254.0.0/16` or `fe80::/10`.
     pub fn is_link_local_unicast(&self) -> bool {
         match self.0 {
-            IpAddr::V4(v4) => {
-                let o = v4.octets();
-                o[0] == 169 && o[1] == 254
-            }
-            IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfe80,
-        }
-    }
-
-    fn is_multicast(&self) -> bool {
-        match self.0 {
-            IpAddr::V4(v4) => v4.octets()[0] & 0xf0 == 0xe0,
-            IpAddr::V6(v6) => v6.octets()[0] == 0xff,
+            IpAddr::V4(v4) => v4.is_link_local(),
+            IpAddr::V6(v6) => v6.is_unicast_link_local(),
         }
     }
 
@@ -445,7 +368,7 @@ impl Ip {
         }
         !self.is_unspecified()
             && !self.is_loopback()
-            && !self.is_multicast()
+            && !self.0.is_multicast()
             && !self.is_link_local_unicast()
     }
 }
@@ -453,7 +376,7 @@ impl Ip {
 impl fmt::Display for Ip {
     /// The canonical form, as `string(ip)` returns it.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&go_addr_string(&self.0))
+        write!(f, "{}", self.0)
     }
 }
 
@@ -573,7 +496,7 @@ impl Cidr {
 impl fmt::Display for Cidr {
     /// `string(cidr)`: the address as written and the prefix length.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", go_addr_string(&self.addr), self.bits)
+        write!(f, "{}/{}", self.addr, self.bits)
     }
 }
 

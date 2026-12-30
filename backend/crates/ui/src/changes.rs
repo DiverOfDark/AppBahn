@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
-use crate::access::Question;
+use crate::access::{Action, Question};
 
 /// The field manager of the UI's writes, as `kubectl` names its own.
 pub const FIELD_MANAGER: &str = "appbahn-ui";
@@ -301,19 +301,29 @@ impl Pick {
     }
 }
 
-/// An action, with whether the person may take it, and the permission it
-/// takes, named when they may not.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
-pub struct Action {
-    pub allowed: bool,
-    /// Such as `create postgres.templates.appbahn.cloud in shop`.
-    pub permission: String,
-}
-
 /// The question that decides whether the person may create instances of
 /// `crd` in `namespace`.
 pub fn create_question(crd: &CrdIdentity, namespace: &str) -> Question {
     Question::object("create", &crd.group, &crd.plural, namespace, "")
+}
+
+/// The slots of `template`, by name, as its form and the canvas show them.
+pub fn slots(template: &ResourceTemplate) -> BTreeMap<String, FormSlot> {
+    template
+        .spec
+        .requires
+        .iter()
+        .map(|(name, slot)| {
+            (
+                name.clone(),
+                FormSlot {
+                    contract: slot.contract.clone(),
+                    optional: slot.optional,
+                    multiple: slot.multiple,
+                },
+            )
+        })
+        .collect()
 }
 
 /// The form of `template` for an instance in `namespace`.
@@ -335,21 +345,7 @@ pub fn form(template: &ResourceTemplate, namespace: &str, create: Action) -> For
         ui: template.spec.ui.clone(),
         create,
         choices,
-        slots: template
-            .spec
-            .requires
-            .iter()
-            .map(|(name, slot)| {
-                (
-                    name.clone(),
-                    FormSlot {
-                        contract: slot.contract.clone(),
-                        optional: slot.optional,
-                        multiple: slot.multiple,
-                    },
-                )
-            })
-            .collect(),
+        slots: slots(template),
         offers: BTreeMap::new(),
         expressions: expanded(template).into_iter().collect(),
         instance: None,
@@ -397,6 +393,11 @@ pub struct Changed {
     /// Its kind's CRD name, `<plural>.<group>`.
     pub crd: String,
     pub name: String,
+    /// Its `metadata.generation` after the write, when it still exists: a
+    /// change made against the generation before this write is made
+    /// against this one now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<i64>,
 }
 
 /// Why a change was refused: the API server's message, and each field it

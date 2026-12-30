@@ -23,9 +23,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use appbahn_api::{ContractKey, ContractRef, ContractSpec, Manifest, ResourceTemplateSpec};
 use appbahn_cel::{Read, reads, reads_past_keys};
 
-use crate::check::{Rejection, expressions, is_call, reason};
+use crate::expr::{expressions, is_call};
 use crate::mapping::{EXPAND_FUNCTION, is_digest};
 use crate::path::{FieldPath, Step, at, show, strings};
+use crate::rejection::{Rejection, reason};
 
 /// The function that reads a Secret's keys: `secret(name)`.
 pub const SECRET_FUNCTION: &str = "secret";

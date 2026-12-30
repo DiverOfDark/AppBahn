@@ -71,8 +71,9 @@
     }
   });
 
+  // Keeps the selected option in view, while the picker shows.
   $effect(() => {
-    if (!selected) return;
+    if (!picker.open || !selected) return;
     document
       .getElementById(`new-option-${selected.name}`)
       ?.scrollIntoView({ block: "nearest" });
@@ -211,7 +212,9 @@
     </p>
 
     <div id="new-results" class="results" role="listbox" aria-label="Templates">
-      {#each groups as g (g.id)}
+      <!-- Only while it shows: closed, its list would follow every change
+           of the catalog for nothing. -->
+      {#each picker.open ? groups : [] as g (g.id)}
         <div class="group" role="group" aria-label={g.title}>
           <div class="heading" aria-hidden="true">{g.title}</div>
           {#each g.entries as t (t.name)}
@@ -256,7 +259,7 @@
       {/if}
     </div>
 
-    {#if unusable.length > 0}
+    {#if picker.open && unusable.length > 0}
       <details class="unusable">
         <summary class="text-secondary">
           {unusable.length} more cannot be used yet:
@@ -289,17 +292,7 @@
     max-height: min(640px, calc(100dvh - 2 * var(--space-6)));
     margin: var(--space-6) auto auto;
     padding: 0;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-card);
-    background: var(--bg-overlay);
-    color: var(--text-primary);
-    box-shadow: var(--shadow-float);
     overflow: hidden;
-  }
-
-  .picker::backdrop {
-    background: var(--bg-base);
-    opacity: 0.7;
   }
 
   .panel {

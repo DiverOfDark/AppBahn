@@ -144,7 +144,7 @@
     overflow-wrap: anywhere;
   }
 
-  @media (max-width: 640px) {
+  @container detail (max-width: 640px) {
     li {
       padding-left: calc(var(--depth) * var(--space-2));
     }

@@ -12,7 +12,8 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::access::Question;
-use crate::instances::{self, State};
+use crate::instances;
+use crate::status::State;
 
 /// Everything the palette may find for the person.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]

@@ -18,10 +18,11 @@
 //! its group, kind and name, which its dependents' owner references name;
 //! below it, the walk goes by uid.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use appbahn_api::RenderedObject;
+use k8s_openapi::api::core::v1::Event;
 use kube::ResourceExt;
 use kube::api::{ApiResource, DynamicObject, GroupVersionKind};
 use serde::Serialize;
@@ -109,6 +110,41 @@ pub struct Around {
     /// own; none when cert-manager is not installed or the person may not
     /// list them.
     pub certificates: Option<Vec<Arc<DynamicObject>>>,
+    /// Why Kubernetes last refused to create a pod, by the kind and name of
+    /// the workload that asked, from the namespace's `FailedCreate` events;
+    /// empty when the person may not list events.
+    pub refused_pods: BTreeMap<(String, String), String>,
+}
+
+/// The label of the fact that says a workload cannot create its pods.
+pub const CANNOT_CREATE_PODS: &str = "Cannot create pods";
+
+/// Why Kubernetes last refused to create a pod, by the kind and name of the
+/// workload that asked, among `events`.
+pub fn refused_pods(events: &[Arc<Event>]) -> BTreeMap<(String, String), String> {
+    let when = |e: &Event| {
+        e.last_timestamp
+            .as_ref()
+            .map(|t| t.0)
+            .or_else(|| e.event_time.as_ref().map(|t| t.0))
+            .or_else(|| e.metadata.creation_timestamp.as_ref().map(|t| t.0))
+    };
+    let mut failed: Vec<&Event> = events
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|e| e.reason.as_deref() == Some("FailedCreate"))
+        .collect();
+    failed.sort_by_key(|e| when(e));
+    failed
+        .into_iter()
+        .filter_map(|e| {
+            let o = &e.involved_object;
+            Some((
+                (o.kind.clone()?, o.name.clone()?),
+                e.message.clone().unwrap_or_default(),
+            ))
+        })
+        .collect()
 }
 
 /// What reading a workload gives: its health, when its kind has one, and
@@ -271,6 +307,16 @@ pub fn claim_question(namespace: &str) -> Question {
         .iter()
         .find(|s| s.kind == CLAIM)
         .expect("the claims' shape")
+        .question(namespace)
+}
+
+/// The question that decides whether a person sees the pods in a
+/// namespace, and so why their containers do not run.
+pub fn pod_question(namespace: &str) -> Question {
+    KINDS
+        .iter()
+        .find(|s| s.kind == POD)
+        .expect("the pods' shape")
         .question(namespace)
 }
 
@@ -437,7 +483,7 @@ impl Tree {
         let uid = node.object.uid().unwrap_or_default();
         let mut children = self.by_owner.get(&uid).cloned().unwrap_or_default();
         if node.shape.is_some_and(|s| s.kind == "StatefulSet") {
-            children.extend(self.tree_claims_of(at));
+            children.extend(self.claims_of_set(&node.object));
         }
         children
     }
@@ -451,10 +497,6 @@ impl Tree {
             object.name.clone(),
         );
         self.by_owner_name.get(&key).cloned().unwrap_or_default()
-    }
-
-    fn tree_claims_of(&self, at: usize) -> Vec<usize> {
-        self.claims_of_set(&self.nodes[at].object)
     }
 
     /// The claims a StatefulSet's claim templates made, named
@@ -573,11 +615,23 @@ impl Found<'_> {
 /// A workload's own pods, and a CronJob's Jobs, get no card; the other pods
 /// get one card for each owner.
 pub fn walk<'a>(objects: &[RenderedObject], tree: &'a Tree) -> Vec<Found<'a>> {
+    walked(objects, tree).found
+}
+
+/// Every pod the walk from `objects` reaches in `tree`, those a workload
+/// sums up included, in the order it reaches them: what says why its
+/// containers do not run.
+pub fn pods<'a>(objects: &[RenderedObject], tree: &'a Tree) -> Vec<&'a DynamicObject> {
+    walked(objects, tree).reached
+}
+
+fn walked<'a>(objects: &[RenderedObject], tree: &'a Tree) -> Walk<'a> {
     let mut walk = Walk {
         tree,
         seen: HashSet::new(),
         found: Vec::new(),
         pods: HashMap::new(),
+        reached: Vec::new(),
     };
     // A rendered object is shown as rendered, not as another's.
     for object in objects {
@@ -593,6 +647,11 @@ pub fn walk<'a>(objects: &[RenderedObject], tree: &'a Tree) -> Vec<Found<'a>> {
         match Shape::of(object) {
             Some(shape) => {
                 let node = tree.find(shape, &object.name);
+                if shape.kind == POD
+                    && let Some(node) = node
+                {
+                    walk.reached.push(node.object.as_ref());
+                }
                 walk.found.push(Found::One {
                     shape,
                     name: object.name.clone(),
@@ -616,7 +675,7 @@ pub fn walk<'a>(objects: &[RenderedObject], tree: &'a Tree) -> Vec<Found<'a>> {
             }
         }
     }
-    walk.found
+    walk
 }
 
 /// A walk under way.
@@ -628,6 +687,8 @@ struct Walk<'a> {
     found: Vec<Found<'a>>,
     /// Where the card of each owner's pods is among `found`.
     pods: HashMap<String, usize>,
+    /// Every pod reached, shown or not.
+    reached: Vec<&'a DynamicObject>,
 }
 
 impl<'a> Walk<'a> {
@@ -661,6 +722,7 @@ impl<'a> Walk<'a> {
         let mut below = covered.to_vec();
         if let Some(shape) = node.shape {
             if shape.kind == POD {
+                self.reached.push(node.object.as_ref());
                 if !covered.contains(&POD) {
                     match self.pods.get(owner_key) {
                         Some(&card) => {
@@ -755,7 +817,7 @@ fn fact(label: &str, value: impl Into<String>) -> Fact {
     }
 }
 
-fn text(v: &Value) -> &str {
+pub(crate) fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
 
@@ -764,7 +826,7 @@ fn number(v: &Value) -> i64 {
 }
 
 /// The condition `type_` of an object's status.
-fn condition<'a>(object: &'a Value, type_: &str) -> Option<&'a Value> {
+pub(crate) fn condition<'a>(object: &'a Value, type_: &str) -> Option<&'a Value> {
     object["status"]["conditions"]
         .as_array()?
         .iter()
@@ -829,12 +891,19 @@ fn deployment(d: &Value, _: &Around) -> Reading {
     };
     let mut facts = images(&d["spec"]["template"]);
     facts.push(ready_of("Replicas", ready, desired));
-    (Some(health), facts)
+    // Its ReplicaSet could not create a pod, such as one a quota refused.
+    match condition(d, "ReplicaFailure").filter(|c| c["status"] == "True") {
+        Some(c) => {
+            facts.push(fact(CANNOT_CREATE_PODS, text(&c["message"])));
+            (Some(Health::Degraded), facts)
+        }
+        None => (Some(health), facts),
+    }
 }
 
 /// A StatefulSet: its status says no more than whether its pods are
 /// updated and ready, so it is progressing until they are.
-fn stateful_set(s: &Value, _: &Around) -> Reading {
+fn stateful_set(s: &Value, around: &Around) -> Reading {
     let desired = s["spec"]["replicas"].as_i64().unwrap_or(1);
     let ready = number(&s["status"]["readyReplicas"]);
     let health = if observed(s) && ready >= desired {
@@ -844,7 +913,20 @@ fn stateful_set(s: &Value, _: &Around) -> Reading {
     };
     let mut facts = images(&s["spec"]["template"]);
     facts.push(ready_of("Replicas", ready, desired));
-    (Some(health), facts)
+    // Fewer pods than it wants, and Kubernetes refused to create one, such
+    // as one a quota refused: its status has no condition that says so.
+    let name = text(&s["metadata"]["name"]).to_owned();
+    let refused = around
+        .refused_pods
+        .get(&("StatefulSet".to_owned(), name))
+        .filter(|_| number(&s["status"]["replicas"]) < desired);
+    match refused {
+        Some(message) => {
+            facts.push(fact(CANNOT_CREATE_PODS, message.clone()));
+            (Some(Health::Degraded), facts)
+        }
+        None => (Some(health), facts),
+    }
 }
 
 /// A DaemonSet: likewise, a pod on each node it schedules to.
@@ -1147,6 +1229,59 @@ mod tests {
     }
 
     #[test]
+    fn a_workload_that_cannot_create_its_pods_is_degraded_and_says_why() {
+        let refused = "pods \"a-1\" is forbidden: exceeded quota: appbahn, requested: requests.memory=1Gi, used: requests.memory=8Gi, limited: requests.memory=8Gi";
+        let failing = deployment(
+            1,
+            1,
+            json!({"observedGeneration": 1, "replicas": 0, "conditions": [
+                {"type": "Progressing", "status": "True", "reason": "NewReplicaSetCreated"},
+                {"type": "ReplicaFailure", "status": "True", "reason": "FailedCreate", "message": refused},
+            ]}),
+        );
+        let w = read("Deployment", failing, &Around::default());
+        assert_eq!(w.health, Some(Health::Degraded));
+        assert_eq!(
+            w.facts.last().map(|f| (f.label.as_str(), f.value.as_str())),
+            Some((CANNOT_CREATE_PODS, refused))
+        );
+        // A StatefulSet says so only in its events: the latest refusal
+        // counts while it has fewer pods than it wants.
+        let event = |name: &str, message: &str, at: &str| -> Arc<Event> {
+            Arc::new(
+                serde_json::from_value(json!({
+                    "metadata": {"name": format!("{name}.{at}"), "namespace": "shop"},
+                    "involvedObject": {"kind": "StatefulSet", "name": name},
+                    "reason": "FailedCreate",
+                    "message": message,
+                    "lastTimestamp": at,
+                }))
+                .expect("an event"),
+            )
+        };
+        let around = Around {
+            refused_pods: refused_pods(&[
+                event("db", refused, "2026-12-28T10:00:01Z"),
+                event("db", "an older refusal", "2026-12-28T10:00:00Z"),
+            ]),
+            ..Around::default()
+        };
+        let set = |replicas: i64| {
+            json!({
+                "metadata": {"name": "db", "generation": 1},
+                "spec": {"replicas": 1, "template": {"spec": {"containers": [{"name": "db", "image": "db:1"}]}}},
+                "status": {"observedGeneration": 1, "replicas": replicas},
+            })
+        };
+        let w = read("StatefulSet", set(0), &around);
+        assert_eq!(w.health, Some(Health::Degraded));
+        assert_eq!(w.facts.last().map(|f| f.value.as_str()), Some(refused));
+        let created = read("StatefulSet", set(1), &around);
+        assert_eq!(created.health, Some(Health::Progressing));
+        assert!(created.facts.iter().all(|f| f.label != CANNOT_CREATE_PODS));
+    }
+
+    #[test]
     fn a_deployment_shows_its_image_its_replicas_and_how_its_rollout_goes() {
         let around = Around::default();
         let healthy = read(
@@ -1328,6 +1463,7 @@ mod tests {
         ];
         let around = Around {
             certificates: Some(certificates_of(all, &objects, &["a"])),
+            ..Around::default()
         };
         let mut ingress = json!({
             "metadata": {"name": "a", "annotations": {"cert-manager.io/cluster-issuer": "apps"}},
@@ -1381,6 +1517,7 @@ mod tests {
         ];
         let around = Around {
             certificates: Some(certificates_of(all, &objects, &["a"])),
+            ..Around::default()
         };
         let ingress = json!({
             "metadata": {"name": "a"},
@@ -1700,6 +1837,10 @@ mod tests {
             rendered("batch/v1", "CronJob", "nightly"),
             rendered("apps/v1", "StatefulSet", "queue"),
         ];
+        // The pods they sum up are still reached, for why they do not run.
+        let tree = Tree::new(nodes.clone());
+        let reached: Vec<String> = pods(&objects, &tree).iter().map(|p| p.name_any()).collect();
+        assert_eq!(reached, ["web-7f-a", "nightly-1-a", "queue-0"]);
         assert_eq!(
             cards(&objects, nodes),
             triples(&[

@@ -1,368 +1,720 @@
 <!--
-  A project's page: one namespace, what runs in it and what that uses.
-  Apps come first, each a card with its state, its address, its template's
-  columns and short outputs, and the resources it uses; then the resources
-  no app here uses, one row each. Beside them, the latest changes of state,
-  from the instances' conditions. Live: the page follows the namespace over
-  the websocket, so a new instance shows, and goes from Rendered to Ready,
-  without a reload. "New" opens the list of what can be created here.
+  A project's page: one namespace on its canvas, which fills the page below
+  a 48-pixel toolbar. The toolbar names the project, the environment and
+  the namespace, counts what runs there by category, as New groups the
+  templates, each count's tooltip by template, and its "not ready"
+  button steps through the nodes that are not ready, showing each on the
+  canvas in turn. On its right, Activity opens the latest changes of state
+  in the sidebar, Overview (O) shows the whole map at once, Tidy layout
+  lays every node out again once the person confirms, Undo puts back the
+  last move made on the page, Legend says what the
+  canvas's marks mean, Quota how full the namespace's quotas are and what
+  a container gets when it sets no requests or limits, when it has any,
+  Compare opens the environment diff, "?" the guide to the canvas on
+  appbahn.cloud, and New the list of what can be created here. New is the page's one amber fill, until changes wait: the pending
+  changes' Review takes the lamp then, and New turns secondary.
+  Live: the page follows the namespace over the websocket, so a new
+  instance shows, and goes from Rendered to Ready, without a reload. An
+  orphaned environment says so between the toolbar and the canvas.
+
+  The sidebar, docked at the canvas's right, shows what the address
+  selects: a node's view, as its own page shows it, an object of its tree,
+  its form, or an edge's env mapping; or, with nothing selected, the
+  activity once asked for. Back closes it, as does Escape, which gives the
+  node back the focus; opened, it takes the focus. A click on empty space
+  of the canvas deselects the node and closes its view, but leaves a form
+  or an env mapping open.
 -->
 <script lang="ts">
   import { Button, EmptyState, Status } from "@appbahn/design";
+  import ActivityIcon from "@lucide/svelte/icons/activity";
+  import CircleHelp from "@lucide/svelte/icons/circle-question-mark";
+  import GitCompare from "@lucide/svelte/icons/git-compare";
+  import LayoutGrid from "@lucide/svelte/icons/layout-grid";
+  import LocateFixed from "@lucide/svelte/icons/locate-fixed";
+  import Undo2 from "@lucide/svelte/icons/undo-2";
+  import MapIcon from "@lucide/svelte/icons/map";
   import Plus from "@lucide/svelte/icons/plus";
-  import ExternalLink from "@lucide/svelte/icons/external-link";
-  import TemplateIcon from "../components/TemplateIcon.svelte";
-  import { ago } from "../lib/age";
-  import { changes } from "../lib/activity";
-  import type { Dependency, Instance, Instances, Output } from "../lib/api";
-  import { stateSignal } from "../lib/health";
+  import { tick } from "svelte";
+  import CanvasLegend from "../components/CanvasLegend.svelte";
+  import CanvasQuota from "../components/CanvasQuota.svelte";
+  import { pending } from "../lib/pending.svelte";
+  import DetailSidebar from "../components/DetailSidebar.svelte";
+  import EnvMapping from "../components/EnvMapping.svelte";
+  import ObjectDetail from "../components/ObjectDetail.svelte";
+  import ProjectActivity from "../components/ProjectActivity.svelte";
+  import type { Instances, Panel } from "../lib/api";
+  import { nodeStatus, notReady } from "../lib/canvas";
+  import { canvasActions, canvasView } from "../lib/canvasView.svelte";
+  import { CANVAS_GUIDE } from "../lib/docs";
+  import { nextOf } from "../lib/extent";
+  import { onMac, palette } from "../lib/palette.svelte";
   import { picker } from "../lib/picker.svelte";
-  import { link } from "../lib/router.svelte";
-  import { isApp, template, titleOf } from "../lib/templates.svelte";
-  import InstanceState from "./InstanceState.svelte";
+  import { compareAddress, type Place } from "../lib/projects.svelte";
+  import { link, navigate, param } from "../lib/router.svelte";
+  import {
+    closeSidebar,
+    selectedId,
+    selectOf,
+    sidebarAddress,
+  } from "../lib/selection.svelte";
+  import { counts } from "../lib/templates.svelte";
+  import { parseObjectRef } from "../lib/tree";
+  import Create from "./Create.svelte";
+  import InstanceDetail from "./InstanceDetail.svelte";
+  import OrphanedEnvironment from "./OrphanedEnvironment.svelte";
+  import ProjectCanvas from "./ProjectCanvas.svelte";
 
   let {
     namespace,
+    place,
     data,
     now,
+    panel,
   }: {
     namespace: string;
+    /** Where the namespace sits among the projects, when it is a project's
+     * environment or was one. */
+    place?: Place;
     /** Its instances; undefined until they come. */
     data: Instances | undefined;
     now: number;
+    /** The panel of the instance selected; undefined until it comes. */
+    panel?: Panel;
   } = $props();
 
   const all = $derived(data?.instances ?? []);
-  const apps = $derived(all.filter(isApp));
+  /** How many instances each category holds, as the toolbar counts
+   * them. */
+  const groups = $derived(counts(all));
+  /** The canvas shows once there is anything to show. */
+  const canvas = $derived(!!data && all.length > 0);
 
-  /** The instances an app here uses, by kind and name. */
-  const used = $derived(
-    new Set(
-      apps.flatMap((a) =>
-        a.dependencies
-          .filter((d) => !d.namespace || d.namespace === namespace)
-          .map((d) => `${d.crd ?? d.kind}/${d.name}`),
-      ),
-    ),
+  /** The nodes not ready, in reading order, and the one shown last. */
+  const waiting = $derived(data ? notReady(data).map((n) => n.id) : []);
+  let stepped: string | undefined;
+
+  /** Shows the next node that is not ready, after the one shown last. */
+  function step() {
+    const id = nextOf(waiting, stepped);
+    if (!id) return;
+    stepped = id;
+    canvasActions.show?.(id);
+  }
+
+  let activityOpen = $state(false);
+
+  // ---- What the sidebar shows, as the address says.
+
+  const selected = $derived(selectedId(namespace));
+  const selectedNode = $derived(
+    selected ? data?.canvas.nodes.find((n) => n.id === selected) : undefined,
   );
-  const others = $derived(
-    all.filter((i) => !isApp(i) && !used.has(`${i.crd}/${i.name}`)),
+  const selectedInstance = $derived(
+    selectedNode?.listed && !selectedNode.namespace
+      ? data?.instances.find(
+          (i) => i.crd === selectedNode.crd && i.name === selectedNode.name,
+        )
+      : undefined,
   );
-  const waiting = $derived(all.filter((i) => i.state !== "ready").length);
-
-  /** The view of an instance here. */
-  function view(crd: string, name: string, ns = namespace): string {
-    return `/instances?${new URLSearchParams({ namespace: ns, kind: crd, name }).toString()}`;
-  }
-
-  /** The view of a resource an app uses, when the person may read it. */
-  function dependencyView(d: Dependency): string | undefined {
-    if (!d.readable || !d.crd) return undefined;
-    return view(d.crd, d.name, d.namespace ?? namespace);
-  }
-
-  /** The instance a dependency is, when it is here. */
-  function found(d: Dependency): Instance | undefined {
-    if (d.namespace && d.namespace !== namespace) return undefined;
-    return all.find((i) => i.crd === d.crd && i.name === d.name);
-  }
-
-  /** The address an instance serves at: its first output shown as a
-   * link. */
-  function address(i: Instance): string | undefined {
-    const o = i.outputs.find(
-      (o) =>
-        o.link && !o.masked && !o.secret && /^https?:\/\//.test(o.value ?? ""),
-    );
-    return o?.value ?? undefined;
-  }
-
-  /** A short output, as a card shows it: a commit's hash cut to seven, an
-   * address without its scheme, a Git URL without `.git`. */
-  function short(o: Output): string {
-    const value = o.value ?? "";
-    if (/^[0-9a-f]{40}$/.test(value)) return value.slice(0, 7);
-    return value.replace(/^https?:\/\//, "").replace(/\.git$/, "");
-  }
-
-  /** The outputs short enough for a card: plain, set, not the address. */
-  function facts(i: Instance): Output[] {
-    return i.outputs
-      .filter(
-        (o) =>
-          !o.link &&
-          !o.masked &&
-          !o.secret &&
-          !!o.value &&
-          o.value.length <= 64,
-      )
-      .slice(0, 3);
-  }
-
-  /** An address without its scheme, as a card shows it. */
-  function host(url: string): string {
-    return url.replace(/^https?:\/\//, "").replace(/\/$/, "");
-  }
-
-  /** The latest changes of state, newest first, without the templates'
-   * notes, which an instance's Activity tab shows. */
-  const activity = $derived(
-    changes(all, 40)
-      .filter((c) => !c.note)
-      .slice(0, 8),
+  const object = $derived(parseObjectRef(param("object")));
+  const editing = $derived(!!param("edit"));
+  const edge = $derived(
+    param("edge")
+      ? data?.canvas.edges.find((e) => e.id === param("edge"))
+      : undefined,
   );
+  const mode = $derived(
+    param("edge")
+      ? "edge"
+      : selected
+        ? "node"
+        : activityOpen && canvas
+          ? "activity"
+          : undefined,
+  );
+
+  // A node selected takes the sidebar from the activity.
+  $effect(() => {
+    if (selected || param("edge")) activityOpen = false;
+  });
+
+  /** Closes the sidebar: its form goes back to the instance's view. */
+  function close() {
+    if (mode === "activity") {
+      activityOpen = false;
+      document.querySelector<HTMLElement>("[data-activity-toggle]")?.focus();
+    } else if (editing && selected) {
+      navigate(
+        sidebarAddress(namespace, { select: selectOf(selected, namespace) }),
+      );
+    } else {
+      closeSidebar(namespace);
+    }
+  }
+
+  /** A click on empty space of the canvas deselects the node whose view
+   * shows; a form, or an edge's env mapping, stays, with what the person
+   * typed into it. */
+  function deselect() {
+    if (mode === "node" && !editing) navigate(sidebarAddress(namespace));
+  }
+
+  function toggleActivity() {
+    if (mode === "activity") {
+      activityOpen = false;
+      return;
+    }
+    if (mode) navigate(sidebarAddress(namespace));
+    activityOpen = true;
+  }
+
+  // What the sidebar shows next takes the focus: its title, once drawn;
+  // a form puts it on its first field itself.
+  const shows = $derived(
+    mode === "node" || mode === "edge"
+      ? `${param("select")}|${param("edge")}|${param("object")}|${param("edit")}`
+      : "",
+  );
+  /** What shows for that address: the view, the card of a node not
+   * listed, or word that nothing is there. The card turns into the view
+   * once the instance is listed, its title gone with the focus. */
+  const showing = $derived(
+    mode === "edge"
+      ? edge
+        ? "edge"
+        : "gone"
+      : mode === "node"
+        ? selectedInstance
+          ? "view"
+          : selectedNode
+            ? "card"
+            : "gone"
+        : "",
+  );
+  /** The address whose title last took the focus. */
+  let focusedFor = "";
+  $effect(() => {
+    void showing;
+    const again = shows === focusedFor;
+    focusedFor = shows;
+    if (!shows || editing) return;
+    // The same address showing something else takes the focus back only
+    // when it went with what was replaced.
+    const lost =
+      !document.activeElement || document.activeElement === document.body;
+    if (again && !lost) return;
+    let tries = 0;
+    let frame = 0;
+    const focus = () => {
+      const title = document.querySelector<HTMLElement>(
+        "[data-sidebar] [data-sidebar-title]",
+      );
+      if (title) title.focus({ preventScroll: true });
+      else if (tries++ < 20) frame = requestAnimationFrame(focus);
+    };
+    void tick().then(focus);
+    return () => cancelAnimationFrame(frame);
+  });
+
+  /** O shows or leaves the overview, outside fields and dialogs; Escape
+   * leaves it, or closes the activity it is in. */
+  function key(event: KeyboardEvent) {
+    if (
+      event.key === "Escape" &&
+      mode &&
+      !canvasView.overview &&
+      !event.defaultPrevented &&
+      !palette.open &&
+      !picker.open &&
+      !document.querySelector("dialog[open]")
+    ) {
+      // Escape closes the sidebar, from wherever the focus is.
+      event.preventDefault();
+      close();
+      return;
+    }
+    if (
+      !canvas ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.defaultPrevented ||
+      palette.open ||
+      picker.open ||
+      document.querySelector("dialog[open]")
+    ) {
+      return;
+    }
+    const target = event.target;
+    if (
+      target instanceof HTMLElement &&
+      (target.isContentEditable ||
+        ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
+    ) {
+      return;
+    }
+    if (event.key.toLowerCase() === "o" && !event.shiftKey) {
+      event.preventDefault();
+      canvasView.overview = !canvasView.overview;
+    } else if (event.key === "Escape" && canvasView.overview) {
+      event.preventDefault();
+      canvasView.overview = false;
+    }
+  }
 </script>
 
-<header class="head">
-  <div>
-    <h1 class="project">{namespace}</h1>
-    <p class="text-secondary summary">
-      {#if data}
-        {apps.length}
-        {apps.length === 1 ? "app" : "apps"} ·
-        {all.length - apps.length}
-        {all.length - apps.length === 1
-          ? "resource"
-          : "resources"}{#if waiting > 0}{` · ${waiting} not ready`}{/if}
-      {:else}
-        Loading
+<svelte:window onkeydown={key} />
+
+<div class="page">
+  <header class="toolbar" data-toolbar>
+    <div class="where">
+      <h1 class="project">{place?.project.name ?? namespace}</h1>
+      {#if place}
+        <p class="environment" data-environment>
+          {place.orphaned ? "Orphaned environment" : "Environment"}
+          <strong>{place.environment?.name ?? place.orphaned?.name}</strong>
+          · namespace <span class="mono">{namespace}</span>
+        </p>
       {/if}
-    </p>
-  </div>
-  <Button
-    variant="primary"
-    onclick={() => picker.show(namespace)}
-    aria-keyshortcuts="N"
-    data-new
-  >
-    <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
-    New
-  </Button>
-</header>
-
-{#if !data}
-  <p class="text-secondary" aria-live="polite">Loading instances</p>
-{:else if all.length === 0}
-  <EmptyState title="Nothing here yet">
-    {#if data.denied?.length}
-      Your account lacks <code class="permission">{data.denied[0]}</code>{data
-        .denied.length > 1
-        ? ` and ${data.denied.length - 1} more`
-        : ""}.
-    {:else}
-      Apps, databases and the rest of {namespace} show here as soon as they are created.
-      <span class="cta">
-        <Button variant="primary" onclick={() => picker.show(namespace)}>
-          Create the first one
-        </Button>
-      </span>
-    {/if}
-  </EmptyState>
-{:else}
-  <div class="home">
-    <div class="main">
-      {#if apps.length > 0}
-        <section aria-labelledby="apps-title">
-          <h2 class="section-title" id="apps-title">
-            Apps <span class="count">{apps.length}</span>
-          </h2>
-          <div class="apps">
-            {#each apps as a (`${a.crd}/${a.name}`)}
-              {@const t = template(a.template)}
-              {@const url = address(a)}
-              <article
-                class="app"
-                data-instance={a.name}
-                data-kind={a.kind}
-                data-state={a.state}
+      <p class="summary text-secondary" data-summary>
+        {#if data}
+          <span class="counts" data-counts>
+            {#each groups as g (g.id)}
+              <span
+                class="count"
+                data-count={g.id}
+                title={g.templates
+                  .map((t) => `${t.title} ${t.count}`)
+                  .join(" · ")}
               >
-                <div class="app-main">
-                  <TemplateIcon icon={t?.icon ?? "app"} size={40} />
-                  <div class="app-body">
-                    <h3 class="app-name">
-                      <a href={view(a.crd, a.name)} use:link>{a.name}</a>
-                      <InstanceState state={a.state} />
-                    </h3>
-                    {#if url}
-                      <a
-                        class="url"
-                        href={url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        {host(url)}
-                        <ExternalLink
-                          size={14}
-                          strokeWidth={1.5}
-                          aria-hidden="true"
-                        />
-                      </a>
-                    {/if}
-                    <ul class="facts">
-                      <li>{titleOf(t, a.kind)}</li>
-
-                      {#each a.columns as c, n (n)}
-                        <li data-cell={c.name} title={c.name}>
-                          {c.value ?? "–"}
-                        </li>
-                      {/each}
-                      {#each facts(a) as o (o.name)}
-                        <li class="mono" title={o.label || o.name}>
-                          {short(o)}
-                        </li>
-                      {/each}
-                      <li>created {ago(a.created, now)}</li>
-                      {#if a.templateVersion}
-                        <li class="version" title="Template version">
-                          v{a.templateVersion}
-                        </li>
-                      {/if}
-                    </ul>
-                  </div>
-                </div>
-                {#if a.dependencies.length > 0}
-                  <div class="uses">
-                    <h4 class="uses-title">Uses</h4>
-                    <ul class="deps">
-                      {#each a.dependencies as d (`${d.slot}/${d.entry ?? ""}`)}
-                        {@const target = dependencyView(d)}
-                        {@const i = found(d)}
-                        {@const dt = i ? template(i.template) : undefined}
-                        <li class="dep" data-uses={d.name}>
-                          <TemplateIcon icon={dt?.icon} size={32} />
-                          <span class="dep-body">
-                            {#if target}
-                              <a
-                                class="dep-name"
-                                href={target}
-                                use:link
-                                title={d.name}
-                              >
-                                {d.name}
-                              </a>
-                            {:else}
-                              <span class="dep-name">{d.name}</span>
-                            {/if}
-                            <span class="dep-kind">
-                              {titleOf(dt, d.kind)}{d.namespace &&
-                              d.namespace !== namespace
-                                ? ` · from ${d.namespace}`
-                                : ""}
-                            </span>
-                          </span>
-                          <Status
-                            status={i
-                              ? stateSignal[i.state]
-                              : d.ready
-                                ? "ready"
-                                : "pending"}
-                          />
-                        </li>
-                      {/each}
-                    </ul>
-                  </div>
-                {/if}
-              </article>
+                {g.title}
+                <strong>{g.count}</strong>
+              </span>
+            {:else}
+              Nothing yet
             {/each}
-          </div>
-        </section>
+          </span>
+          {#if canvas && waiting.length > 0}
+            <button
+              type="button"
+              class="not-ready"
+              data-not-ready
+              title="Show the next node that is not ready"
+              onclick={step}
+            >
+              <LocateFixed size={16} strokeWidth={1.5} aria-hidden="true" />
+              {waiting.length} not ready
+            </button>
+          {/if}
+        {:else}
+          Loading
+        {/if}
+      </p>
+    </div>
+    <div class="actions">
+      {#if canvas}
+        <button
+          type="button"
+          class="button ghost"
+          aria-label="Activity"
+          title="Activity"
+          aria-expanded={mode === "activity"}
+          aria-controls={mode === "activity" ? "project-activity" : undefined}
+          data-activity-toggle
+          onclick={toggleActivity}
+        >
+          <ActivityIcon size={16} strokeWidth={1.5} aria-hidden="true" />
+          <span class="wide">Activity</span>
+        </button>
+        <button
+          type="button"
+          class="button ghost"
+          aria-label="Overview"
+          aria-pressed={canvasView.overview}
+          aria-keyshortcuts="O"
+          title="Overview (O)"
+          data-overview-toggle
+          onclick={() => (canvasView.overview = !canvasView.overview)}
+        >
+          <MapIcon size={16} strokeWidth={1.5} aria-hidden="true" />
+          <span class="wide">Overview</span>
+        </button>
+        <button
+          type="button"
+          class="button ghost"
+          aria-label="Tidy layout"
+          aria-haspopup="dialog"
+          title="Tidy layout"
+          disabled={canvasView.overview}
+          data-tidy
+          onclick={() => canvasActions.tidy?.()}
+        >
+          <LayoutGrid size={16} strokeWidth={1.5} aria-hidden="true" />
+          <span class="wide">Tidy layout</span>
+        </button>
+        <button
+          type="button"
+          class="button ghost"
+          aria-label={canvasView.undo ? `Undo: ${canvasView.undo}` : "Undo"}
+          aria-keyshortcuts="Control+Z Meta+Z"
+          title={canvasView.undo
+            ? `Undo: ${canvasView.undo} (${onMac() ? "⌘Z" : "Ctrl+Z"})`
+            : "Undo: no move to put back"}
+          disabled={!canvasView.undo || canvasView.overview}
+          data-undo
+          onclick={() => canvasActions.undo?.()}
+        >
+          <Undo2 size={16} strokeWidth={1.5} aria-hidden="true" />
+          <span class="wide">Undo</span>
+        </button>
+        <CanvasLegend />
+        {#if place?.environment?.quotas && (place.environment.quotas.quotas.length > 0 || place.environment.quotas.limits.length > 0)}
+          <CanvasQuota quotas={place.environment.quotas} />
+        {/if}
       {/if}
+      {#if place?.environment && place.project.environments.length > 1}
+        <a
+          class="button secondary"
+          href={compareAddress(namespace)}
+          use:link
+          aria-label="Compare"
+          data-compare
+        >
+          <GitCompare size={16} strokeWidth={1.5} aria-hidden="true" />
+          <span class="wide">Compare</span>
+        </a>
+      {/if}
+      {#if canvas}
+        <a
+          class="button ghost help"
+          href={CANVAS_GUIDE}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Guide to the canvas, on appbahn.cloud"
+          title="Guide to the canvas"
+          data-canvas-guide
+        >
+          <CircleHelp size={16} strokeWidth={1.5} aria-hidden="true" />
+        </a>
+      {/if}
+      <Button
+        variant={pending.list.length > 0 ? "secondary" : "primary"}
+        onclick={() => picker.show(namespace)}
+        aria-label="New"
+        aria-keyshortcuts="N"
+        data-new
+      >
+        <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
+        <span class="wide">New</span>
+      </Button>
+    </div>
+  </header>
 
-      {#if others.length > 0}
-        <section aria-labelledby="others-title">
-          <h2 class="section-title" id="others-title">
-            {apps.length > 0 ? "Not used by an app" : "Resources"}
-            <span class="count">{others.length}</span>
-          </h2>
-          <ul class="rows">
-            {#each others as r (`${r.crd}/${r.name}`)}
-              {@const t = template(r.template)}
-              <li
-                class="row"
-                data-instance={r.name}
-                data-kind={r.kind}
-                data-state={r.state}
-              >
-                <TemplateIcon icon={t?.icon} size={32} />
-                <span class="row-body">
-                  <a class="row-name" href={view(r.crd, r.name)} use:link>
-                    {r.name}
-                  </a>
-                  <span class="row-facts">
-                    <span>{titleOf(t, r.kind)}</span>
-                    {#each r.columns as c, n (n)}
-                      <span data-cell={c.name} title={c.name}>
-                        {c.value ?? "–"}
-                      </span>
-                    {/each}
-                    {#if r.templateVersion}
-                      <span class="version" title="Template version">
-                        v{r.templateVersion}
-                      </span>
-                    {/if}
+  {#if place?.orphaned}
+    <div class="notice">
+      <OrphanedEnvironment {place} {namespace} {data} />
+    </div>
+  {/if}
+
+  {#if !data}
+    <p class="text-secondary loose" aria-live="polite">Loading instances</p>
+  {:else if all.length === 0}
+    <div class="loose">
+      <EmptyState title="Nothing here yet">
+        {#if data.denied?.length}
+          Your account lacks <code class="permission">
+            {data.denied[0]}
+          </code>{data.denied.length > 1
+            ? ` and ${data.denied.length - 1} more`
+            : ""}.
+        {:else}
+          Apps, databases and the rest of {namespace} show here as soon as they are
+          created.
+          <span class="cta">
+            <Button onclick={() => picker.show(namespace)}>
+              Create the first one
+            </Button>
+          </span>
+        {/if}
+      </EmptyState>
+    </div>
+  {:else}
+    <div class="work">
+      <div class="canvas-column">
+        <ProjectCanvas
+          {data}
+          {selected}
+          panel={selectedInstance ? panel : undefined}
+          shown={param("object")}
+          onempty={deselect}
+        />
+      </div>
+      {#if mode === "activity"}
+        <DetailSidebar
+          label="Activity"
+          closeLabel="Close activity"
+          onclose={close}
+          id="project-activity"
+          data-activity=""
+        >
+          <h2 class="section-title" id="activity-title">Activity</h2>
+          <ProjectActivity instances={all} {namespace} {now} />
+        </DetailSidebar>
+      {:else if mode === "edge"}
+        <DetailSidebar
+          label="Env mapping"
+          closeLabel="Close details"
+          onclose={close}
+        >
+          {#if edge}
+            {#key edge.id}
+              <EnvMapping
+                {data}
+                {edge}
+                onclose={() => closeSidebar(namespace)}
+              />
+            {/key}
+          {:else}
+            <p class="text-secondary" data-sidebar-title tabindex="-1">
+              This edge is not on the canvas any more.
+            </p>
+          {/if}
+        </DetailSidebar>
+      {:else if mode === "node"}
+        <DetailSidebar
+          label={selectedNode ? `Details of ${selectedNode.name}` : "Details"}
+          closeLabel={editing ? "Close" : "Close details"}
+          onclose={close}
+          data-form-panel={editing ? "" : undefined}
+          form={editing && !!selectedInstance}
+          data-selected={selected}
+        >
+          {#if selectedInstance}
+            {#if editing}
+              {#key `${selected}/${param("change")}`}
+                <Create
+                  edit
+                  of={{
+                    template: selectedInstance.template,
+                    name: selectedInstance.name,
+                    change: param("change") || undefined,
+                  }}
+                  saved={() =>
+                    navigate(
+                      sidebarAddress(namespace, {
+                        select: selectOf(selected ?? "", namespace),
+                      }),
+                    )}
+                />
+              {/key}
+            {:else if object}
+              {#key param("object")}
+                <ObjectDetail
+                  {namespace}
+                  instance={selectedInstance}
+                  of={object}
+                  {panel}
+                  {now}
+                />
+              {/key}
+            {:else}
+              {#key selected}
+                <InstanceDetail
+                  instance={selectedInstance}
+                  instances={all}
+                  {namespace}
+                  {panel}
+                  {now}
+                  docked
+                />
+              {/key}
+            {/if}
+          {:else if selectedNode}
+            {@const away = selectedNode.namespace}
+            <div class="granted" data-granted={away ?? ""}>
+              <h2 class="granted-title" tabindex="-1" data-sidebar-title>
+                {selectedNode.name}
+              </h2>
+              <p class="text-secondary">
+                {selectedNode.kind}{#if away}, granted from <span class="mono">
+                    {away}
+                  </span>{/if}
+              </p>
+              <p class="granted-state">
+                <Status status={nodeStatus(selectedNode, undefined)} />
+                {#if away}
+                  <span class="text-secondary">
+                    {selectedNode.ready ? "claim ready" : "claim not ready"}
                   </span>
-                </span>
-                <span class="row-state"><InstanceState state={r.state} /></span>
-                <span class="row-age text-secondary">
-                  {ago(r.created, now)}
-                </span>
-              </li>
-            {/each}
-          </ul>
-        </section>
+                {/if}
+              </p>
+              {#each data.canvas.edges.filter((e) => e.target === selectedNode.id) as e (e.id)}
+                {@const user = data.canvas.nodes.find((n) => n.id === e.source)}
+                <p class="text-secondary">
+                  {user?.name ?? e.source} uses it as
+                  <span class="mono">
+                    {e.entry ? `${e.slot} · ${e.entry}` : e.slot}
+                  </span>
+                </p>
+              {/each}
+              {#if selectedNode.readable && selectedNode.crd}
+                <a
+                  class="button secondary"
+                  href={`/instances?${new URLSearchParams({
+                    namespace: away ?? namespace,
+                    kind: selectedNode.crd,
+                    name: selectedNode.name,
+                  }).toString()}`}
+                  use:link
+                  data-open-view
+                >
+                  Open its view{away ? ` in ${away}` : ""}
+                </a>
+              {/if}
+            </div>
+          {:else}
+            <p class="text-secondary" data-sidebar-title tabindex="-1">
+              Nothing named <span class="mono">{param("select")}</span> is on this
+              canvas.
+            </p>
+          {/if}
+        </DetailSidebar>
       {/if}
     </div>
-
-    <aside class="activity" aria-labelledby="activity-title">
-      <h2 class="section-title" id="activity-title">Activity</h2>
-      {#if activity.length === 0}
-        <p class="text-secondary">Nothing has changed yet.</p>
-      {:else}
-        <ol class="events">
-          {#each activity as e (`${e.instance.crd}/${e.instance.name}/${e.condition.type}`)}
-            <li class="event {e.signal}">
-              <span class="dot" aria-hidden="true"></span>
-              <p>
-                <a href={view(e.instance.crd, e.instance.name)} use:link>
-                  {e.instance.name}
-                </a>
-                {e.said}{#if e.signal !== "ready" && e.condition.message}:
-                  <span class="text-secondary">{e.condition.message}</span>{/if}
-              </p>
-              <span class="when text-secondary">
-                {titleOf(template(e.instance.template), e.instance.kind)} ·
-                {ago(e.condition.lastTransitionTime, now)}
-              </span>
-            </li>
-          {/each}
-        </ol>
-      {/if}
-    </aside>
-  </div>
-{/if}
+  {/if}
+</div>
 
 <style>
-  /* A permission is one long word: it wraps rather than widen the page. */
-  .permission {
-    overflow-wrap: anywhere;
+  /* The page fills what the top bar leaves, and the canvas the rest of
+     it. */
+  .page {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
   }
 
-  .head {
+  .toolbar {
     display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
+    flex: none;
+    align-items: center;
     justify-content: space-between;
     gap: var(--space-2);
-    margin-bottom: var(--space-4);
+    height: var(--space-6);
+    padding: 0 var(--space-4);
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-base);
+  }
+
+  .where {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2);
+    min-width: 0;
+    white-space: nowrap;
   }
 
   .project {
-    font-size: var(--text-2xl);
-    overflow-wrap: anywhere;
+    flex: none;
+    max-width: 16rem;
+    overflow: hidden;
+    font-size: var(--text-lg);
+    text-overflow: ellipsis;
+  }
+
+  .environment,
+  .summary {
+    margin: 0;
+    font-size: var(--text-sm);
+  }
+
+  .environment {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .summary {
-    margin-top: var(--space-1);
+    display: flex;
+    flex: none;
+    align-items: baseline;
+    gap: var(--space-1);
+  }
+
+  .counts {
+    display: flex;
+    align-items: baseline;
+    white-space: nowrap;
+  }
+
+  .count + .count::before {
+    content: "·";
+    margin: 0 var(--space-1);
+    color: var(--text-tertiary);
+  }
+
+  .count strong {
+    color: var(--text-primary);
+    font-weight: 500;
+  }
+
+  .mono {
+    font-family: var(--font-mono);
+  }
+
+  .not-ready {
+    display: inline-flex;
+    align-self: center;
+    align-items: center;
+    gap: var(--space-1);
+    height: var(--space-4);
+    padding: 0 var(--space-1);
+    border: 1px solid var(--border-control);
+    border-radius: var(--radius-btn);
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .not-ready:hover {
+    border-color: var(--accent-text);
+    color: var(--accent-text);
+  }
+
+  .actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .help {
+    width: var(--space-4);
+    padding: 0;
+    justify-content: center;
+  }
+
+  .button[aria-pressed="true"],
+  .button[aria-expanded="true"] {
+    background: var(--bg-raised);
+    color: var(--text-primary);
+  }
+
+  .notice {
+    flex: none;
+    padding: var(--space-2) var(--space-4) 0;
+  }
+
+  .loose {
+    padding: var(--space-4);
+  }
+
+  /* A permission is one long word: it wraps rather than widen the page. */
+  .permission {
+    overflow-wrap: anywhere;
   }
 
   .cta {
@@ -370,297 +722,112 @@
     margin-top: var(--space-2);
   }
 
-  .home {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 18rem;
-    gap: var(--space-4);
-    align-items: start;
-  }
-
-  .main {
+  .work {
+    position: relative;
     display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
-    min-width: 0;
+    flex: 1;
+    min-height: 0;
   }
 
-  .section-title {
-    display: flex;
-    gap: var(--space-1);
-    align-items: baseline;
-    margin-bottom: var(--space-2);
-    font-family: var(--font-body);
-    font-size: var(--text-sm);
-    font-weight: 600;
-    letter-spacing: normal;
-    color: var(--text-secondary);
-  }
-
-  .count {
-    font-weight: 400;
-    color: var(--text-tertiary);
-  }
-
-  .apps {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-  }
-
-  .app {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--bg-surface);
-  }
-
-  .app-main {
-    display: flex;
-    gap: var(--space-2);
-    padding: var(--space-3);
-  }
-
-  .app-body {
-    min-width: 0;
-  }
-
-  .app-name {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-1) var(--space-2);
-    font-family: var(--font-body);
-    font-size: var(--text-lg);
-    font-weight: 600;
-    letter-spacing: normal;
-  }
-
-  .app-name a,
-  .row-name,
-  .dep-name {
-    color: var(--text-primary);
-    text-decoration: none;
-    overflow-wrap: anywhere;
-  }
-
-  .app-name a:hover,
-  .row-name:hover,
-  a.dep-name:hover {
-    color: var(--accent-text);
-    text-decoration: underline;
-  }
-
-  .url {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-1);
-    margin-top: var(--space-1);
-    font-weight: 500;
-    overflow-wrap: anywhere;
-  }
-
-  .facts li + li::before,
-  .row-facts > span + span::before {
-    content: "·";
-    margin-right: var(--space-1);
-    color: var(--text-tertiary);
-  }
-
-  .version {
-    color: var(--text-tertiary);
-  }
-
-  .facts,
-  .row-facts {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0 var(--space-1);
-    margin: var(--space-1) 0 0;
-    padding: 0;
-    list-style: none;
-    font-size: var(--text-sm);
-    color: var(--text-secondary);
-  }
-
-  .uses {
-    padding: var(--space-2) var(--space-3) var(--space-3);
-    border-top: 1px solid var(--border);
-  }
-
-  .uses-title {
-    margin-bottom: var(--space-1);
-    font-family: var(--font-body);
-    font-size: var(--text-xs);
-    font-weight: 400;
-    color: var(--text-tertiary);
-  }
-
-  .deps {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
-    gap: var(--space-2);
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .dep {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding: var(--space-2);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--bg-base);
-  }
-
-  .dep-body,
-  .row-body {
+  .canvas-column {
     display: flex;
     flex: 1;
     flex-direction: column;
     min-width: 0;
   }
 
-  .dep-name,
-  .row-name {
-    font-weight: 600;
-  }
-
-  .dep-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    overflow-wrap: normal;
-  }
-
-  .dep :global(.status) {
-    flex: none;
-  }
-
-  .dep-kind {
-    font-size: var(--text-xs);
-    color: var(--text-tertiary);
-  }
-
-  .rows {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--bg-surface);
-  }
-
-  .row {
+  .granted {
     display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding: var(--space-2);
-    border-top: 1px solid var(--border);
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-1);
   }
 
-  .row:first-child {
-    border-top: none;
-  }
-
-  .row-state {
-    flex: none;
-  }
-
-  .row-age {
-    flex: none;
-    width: 3rem;
-    text-align: right;
-  }
-
-  .activity {
-    padding-left: var(--space-4);
-    border-left: 1px solid var(--border);
-  }
-
-  .events {
+  .granted p {
     margin: 0;
-    padding: 0;
-    list-style: none;
   }
 
-  .event {
-    display: grid;
-    grid-template-columns: var(--space-2) minmax(0, 1fr);
-    gap: 0 var(--space-1);
-    padding: var(--space-1) 0;
-    font-size: var(--text-sm);
-  }
-
-  .event p {
+  .granted-title {
+    font-size: var(--text-2xl);
     overflow-wrap: anywhere;
   }
 
-  .event a {
+  .granted-title:focus,
+  [data-sidebar-title]:focus {
+    outline: none;
+  }
+
+  .granted-state {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .granted .button {
+    margin-top: var(--space-2);
+  }
+
+  .section-title {
+    font-family: var(--font-body);
+    font-size: var(--text-sm);
     font-weight: 600;
-    color: var(--text-primary);
-    text-decoration: none;
+    letter-spacing: normal;
+    color: var(--text-secondary);
   }
 
-  .dot {
-    width: var(--space-1);
-    height: var(--space-1);
-    margin-top: 6px;
-    border-radius: var(--radius-card);
-    background: var(--status-stopped);
-  }
-
-  .ready .dot {
-    background: var(--status-ready);
-  }
-
-  .pending .dot {
-    background: var(--status-pending);
-  }
-
-  .degraded .dot {
-    background: var(--status-degraded);
-  }
-
-  .error .dot {
-    background: var(--status-error);
-  }
-
-  .when {
-    grid-column: 2;
-    font-size: var(--text-xs);
-  }
-
-  @media (max-width: 960px) {
-    .home {
-      grid-template-columns: minmax(0, 1fr);
+  /* Below 1440 pixels the view's toggles show their icons alone, with
+     their names in their tooltips, so the counts keep their room. */
+  @media (max-width: 1440px) {
+    .actions :global(.ghost .wide),
+    .actions :global([data-quota-toggle] .meter) {
+      display: none;
     }
+  }
 
-    .activity {
-      padding-left: 0;
-      border-left: none;
+  @media (max-width: 1100px) {
+    .environment {
+      display: none;
     }
   }
 
   @media (max-width: 640px) {
-    .app-main {
-      padding: var(--space-2);
+    .toolbar {
+      gap: var(--space-1);
+      padding: 0 var(--space-1);
     }
 
-    .uses {
-      padding: var(--space-2);
+    .where {
+      gap: var(--space-1);
     }
 
-    .deps {
-      grid-template-columns: minmax(0, 1fr);
+    .project {
+      flex: 0 1 auto;
+      min-width: 0;
     }
 
-    .row {
-      flex-wrap: wrap;
-    }
-
-    .row-age {
+    /* The not-ready button stays; the counts give way. */
+    .counts {
       display: none;
+    }
+
+    .actions {
+      gap: 0;
+    }
+
+    .wide {
+      display: none;
+    }
+
+    .actions .button,
+    .actions :global(.button) {
+      width: var(--space-4);
+      padding: 0;
+      justify-content: center;
+    }
+
+    .notice,
+    .loose {
+      padding: var(--space-2) var(--space-1) 0;
     }
   }
 </style>

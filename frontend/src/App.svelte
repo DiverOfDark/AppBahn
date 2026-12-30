@@ -2,23 +2,31 @@
   import { Button, IconButton, Logo } from "@appbahn/design";
   import { currentTheme, setTheme, type Theme } from "@appbahn/design/theme";
   import Layers from "@lucide/svelte/icons/layers";
-  import LogOut from "@lucide/svelte/icons/log-out";
   import Moon from "@lucide/svelte/icons/moon";
   import SearchIcon from "@lucide/svelte/icons/search";
   import Sun from "@lucide/svelte/icons/sun";
+  import AccountMenu from "./components/AccountMenu.svelte";
   import CommandPalette from "./components/CommandPalette.svelte";
-  import NamespaceSwitcher from "./components/NamespaceSwitcher.svelte";
+  import EnvironmentSwitcher from "./components/EnvironmentSwitcher.svelte";
   import NewPicker from "./components/NewPicker.svelte";
-  import { me, type Me } from "./lib/api";
+  import PendingChanges from "./components/PendingChanges.svelte";
+  import ProjectSwitcher from "./components/ProjectSwitcher.svelte";
+  import { me, projects as fetchProjects, type Me } from "./lib/api";
   import {
     currentNamespace,
     projectAddress,
     withNamespace,
   } from "./lib/namespace.svelte";
   import { onMac, palette, registerCommands } from "./lib/palette.svelte";
+  import { loadPending, pending, waitingCount } from "./lib/pending.svelte";
   import { picker } from "./lib/picker.svelte";
+  import { compareAddress, placeOf, projects } from "./lib/projects.svelte";
   import { link, navigate, param, route } from "./lib/router.svelte";
+  import { shownVersion } from "./lib/version";
+  import { canvasView } from "./lib/canvasView.svelte";
+  import { CANVAS_GUIDE } from "./lib/docs";
   import Catalog from "./routes/Catalog.svelte";
+  import Diff from "./routes/Diff.svelte";
   import Instances from "./routes/Instances.svelte";
   import SignedOut from "./routes/SignedOut.svelte";
 
@@ -39,7 +47,16 @@
         ? "create"
         : route.path === "/edit"
           ? "edit"
-          : "project",
+          : route.path === "/diff"
+            ? "diff"
+            : "project",
+  );
+
+  /** Whether the page is a project's canvas, which fills the window
+   * below the top bar, edge to edge: the project page, and the form of a
+   * new instance over it. */
+  const canvasPage = $derived(
+    (page === "project" && !param("name")) || page === "create",
   );
 
   let theme: Theme = $state(currentTheme());
@@ -49,8 +66,16 @@
   if (!signedOut) {
     void me().then((m) => {
       user = m;
+      loadPending(m.username);
     });
+    void fetchProjects().catch(() => {});
   }
+
+  /** The namespace the page shows, and where it sits among the projects. */
+  const shownNamespace = $derived(
+    page === "platform" ? "" : param("namespace") || currentNamespace(),
+  );
+  const place = $derived(shownNamespace ? placeOf(shownNamespace) : undefined);
 
   function toggleTheme() {
     theme = theme === "dark" ? "light" : "dark";
@@ -126,6 +151,57 @@
             },
           ]
         : []),
+      // The open environment compared with each other one of its project.
+      ...(place?.environment
+        ? place.project.environments
+            .filter((e) => e.namespace !== shownNamespace)
+            .map((e) => ({
+              id: `compare/${place.project.name}/${e.name}`,
+              group: "Environments",
+              label: `Compare ${place.environment?.name} with ${e.name}`,
+              detail: place.project.name,
+              keywords: ["diff", "compare", "environment", "differ"],
+              run: () => navigate(compareAddress(shownNamespace, e.namespace)),
+            }))
+        : []),
+      ...projects.list.flatMap((p) => [
+        ...p.environments.map((e) => ({
+          id: `environment/${p.name}/${e.name}`,
+          group: "Environments",
+          label: `Go to ${p.name} ${e.name}`,
+          detail: e.namespace,
+          keywords: ["environment", "switch", "project"],
+          run: () => navigate(projectAddress(e.namespace)),
+        })),
+        ...p.orphaned.map((o) => ({
+          id: `orphaned/${p.name}/${o.namespace}`,
+          group: "Environments",
+          label: `Go to ${p.name} ${o.name} (orphaned)`,
+          detail: o.namespace,
+          keywords: ["environment", "orphaned", "project"],
+          run: () => navigate(projectAddress(o.namespace)),
+        })),
+      ]),
+      ...(pending.list.length > 0
+        ? [
+            {
+              id: "changes",
+              group: "Actions",
+              label: "Review pending changes",
+              detail: `${waitingCount()} waiting`,
+              keywords: ["apply", "changes", "pending", "diff"],
+              run: () => (pending.open = true),
+            },
+          ]
+        : []),
+      {
+        id: "docs",
+        group: "Actions",
+        label: "Docs",
+        detail: "The guide to the canvas, on appbahn.cloud",
+        keywords: ["help", "guide", "documentation", "legend"],
+        run: () => window.open(CANVAS_GUIDE, "_blank", "noopener"),
+      },
       {
         id: "theme",
         group: "Actions",
@@ -149,11 +225,15 @@
 {:else}
   <div class="shell">
     <header class="topbar">
-      <div class="bar">
+      <div class="bar" class:full={canvasPage}>
         <div class="where">
           <a class="home" href={homeHref} use:link><Logo /></a>
           <span class="slash" aria-hidden="true">/</span>
-          <NamespaceSwitcher />
+          <ProjectSwitcher />
+          {#if place}
+            <span class="slash" aria-hidden="true">/</span>
+            <EnvironmentSwitcher {place} namespace={shownNamespace} />
+          {/if}
           {#if page === "platform"}
             <span class="slash" aria-hidden="true">/</span>
             <span class="area">Platform</span>
@@ -179,6 +259,7 @@
               href={platformHref}
               use:link
               aria-current={page === "platform" ? "page" : undefined}
+              aria-label="Platform"
               data-platform-link
             >
               <Layers size={16} strokeWidth={1.5} aria-hidden="true" />
@@ -190,38 +271,47 @@
             icon={theme === "dark" ? Sun : Moon}
             onclick={toggleTheme}
           />
-          {#if user}
-            <span class="user text-secondary" title={user.username}>
-              {user.name}
-            </span>
-          {/if}
-          <form
-            class="sign-out"
-            action="/auth/logout"
-            method="post"
-            bind:this={signOut}
-          >
-            <Button variant="ghost" type="submit" aria-label="Sign out">
-              <LogOut size={16} strokeWidth={1.5} aria-hidden="true" />
-              <span class="wide">Sign out</span>
-            </Button>
-          </form>
+          <AccountMenu {user} bind:form={signOut} />
         </div>
       </div>
     </header>
 
-    <main>
+    <main
+      class:with-changes={pending.list.length > 0}
+      class:canvas-page={canvasPage}
+    >
       {#if page === "platform"}
         <Catalog />
+      {:else if page === "diff"}
+        <Diff />
       {:else}
         <Instances
           form={page === "create" || page === "edit" ? page : undefined}
         />
       {/if}
     </main>
+    <footer class="foot" data-footer>
+      {#if canvasView.shown}
+        <p class="credit" data-canvas-credit>
+          Canvas by <a
+            href="https://svelteflow.dev"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Svelte Flow
+          </a>
+        </p>
+      {/if}
+      {#if user}
+        <p class="version" data-version={user.version} title={user.version}>
+          AppBahn <span class="mono">{shownVersion(user.version)}</span>
+        </p>
+      {/if}
+    </footer>
   </div>
   <CommandPalette />
   <NewPicker />
+  <PendingChanges />
 {/if}
 
 <svelte:window onkeydown={newKey} />
@@ -229,7 +319,7 @@
 <style>
   .shell {
     display: grid;
-    grid-template-rows: 48px 1fr;
+    grid-template-rows: 48px 1fr auto;
     grid-template-columns: minmax(0, 1fr);
     min-height: 100vh;
   }
@@ -286,16 +376,9 @@
     min-width: 0;
   }
 
-  /* The name gives way first when the bar is narrow. */
-  .tools > :not(.user) {
+  /* The account's name gives way first when the bar is narrow. */
+  .tools > :global(:not(.account)) {
     flex: none;
-  }
-
-  .user {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .platform[aria-current="page"] {
@@ -318,10 +401,58 @@
     padding: var(--space-4);
   }
 
-  @media (max-width: 960px) {
-    .user {
-      display: none;
-    }
+  /* Room below the page for the pending changes' bar. */
+  main.with-changes {
+    padding-bottom: calc(var(--space-8) + var(--space-4));
+  }
+
+  .bar.full {
+    max-width: none;
+  }
+
+  /* The canvas's page fills the window between the top bar and the
+     footer, edge to edge, and scrolls inside, not as a page. */
+  main.canvas-page {
+    max-width: none;
+    height: calc(100dvh - var(--space-6) - var(--space-4));
+    padding: 0;
+  }
+
+  main.canvas-page.with-changes {
+    padding-bottom: calc(var(--space-8) + var(--space-1));
+  }
+
+  /* The page's last row, on every page: who the canvas is by, on a page
+     with one, and the version of AppBahn this is. */
+  .foot {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    box-sizing: border-box;
+    height: var(--space-4);
+    padding: 0 var(--space-4);
+    border-top: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+  }
+
+  .credit,
+  .version {
+    flex: none;
+    margin: 0;
+  }
+
+  .version .mono {
+    font-family: var(--font-mono);
+  }
+
+  .credit a {
+    color: var(--text-secondary);
+  }
+
+  .credit a:hover {
+    color: var(--accent-text);
   }
 
   @media (max-width: 640px) {
@@ -343,7 +474,6 @@
     }
 
     .search :global(.button),
-    .sign-out :global(.button),
     .platform {
       width: var(--space-4);
       padding: 0;
@@ -352,6 +482,14 @@
 
     main {
       padding: var(--space-2);
+    }
+
+    main.canvas-page {
+      padding: 0;
+    }
+
+    .foot {
+      padding: 0 var(--space-1);
     }
   }
 </style>

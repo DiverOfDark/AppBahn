@@ -77,9 +77,9 @@
     }
   });
 
-  // Keeps the selected option in view.
+  // Keeps the selected option in view, while the palette shows.
   $effect(() => {
-    if (!selected) return;
+    if (!palette.open || !selected) return;
     const at = shown.indexOf(selected);
     document
       .getElementById(`palette-option-${at}`)
@@ -235,7 +235,9 @@
       role="listbox"
       aria-label="Results"
     >
-      {#each groups as g (g.name)}
+      <!-- Only while it shows: closed, its list would follow every command
+           a page registers for nothing. -->
+      {#each palette.open ? groups : [] as g (g.name)}
         <div class="group" role="group" aria-label={g.name}>
           <div class="heading" aria-hidden="true">{g.name}</div>
           {#each g.commands as c (c.id)}
@@ -319,17 +321,7 @@
     max-height: min(560px, calc(100dvh - 2 * var(--space-6)));
     margin: var(--space-6) auto auto;
     padding: 0;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-card);
-    background: var(--bg-overlay);
-    color: var(--text-primary);
-    box-shadow: var(--shadow-float);
     overflow: hidden;
-  }
-
-  .palette::backdrop {
-    background: var(--bg-base);
-    opacity: 0.7;
   }
 
   .panel {

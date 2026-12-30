@@ -21,6 +21,10 @@ pub struct Config {
     /// 32 bytes, base64. Without one, the UI makes a key at start, and
     /// sessions end when it restarts.
     pub session_key: Option<[u8; 32]>,
+    /// Scripts the app's page loads before the app, `APPBAHN_UI_SCRIPTS`:
+    /// addresses separated by spaces, each a path on the UI's host or an
+    /// `http://` or `https://` URL.
+    pub scripts: Vec<String>,
 }
 
 /// The OpenID Connect provider and this UI's client at it.
@@ -91,6 +95,11 @@ impl Config {
         if !scopes.iter().any(|s| s == "openid") {
             return Err("APPBAHN_OIDC_SCOPES must include openid".to_owned());
         }
+        let scripts = get("APPBAHN_UI_SCRIPTS")
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(script)
+            .collect::<Result<Vec<_>, _>>()?;
         let session_key = match get("APPBAHN_UI_SESSION_KEY") {
             None => None,
             Some(text) => Some(session_key(&text)?),
@@ -106,6 +115,7 @@ impl Config {
                 scopes,
             },
             session_key,
+            scripts,
         })
     }
 
@@ -117,6 +127,22 @@ impl Config {
     /// Where the provider sends people back to after they sign in.
     pub fn redirect_uri(&self) -> String {
         format!("{}/auth/callback", self.url)
+    }
+}
+
+/// A script's address, when it is a path on the UI's host or an HTTP(S) URL
+/// with nothing that could end the tag it goes in.
+fn script(address: &str) -> Result<String, String> {
+    let shaped = address.starts_with('/') && !address.starts_with("//")
+        || address.starts_with("https://")
+        || address.starts_with("http://");
+    let plain = !address.contains(['"', '\'', '<', '>', '`', '&']);
+    if shaped && plain {
+        Ok(address.to_owned())
+    } else {
+        Err(format!(
+            "APPBAHN_UI_SCRIPTS: {address} is not a path such as /tools.js or an http(s):// URL"
+        ))
     }
 }
 
@@ -166,6 +192,29 @@ mod tests {
         assert_eq!(c.oidc.scopes, ["openid", "email", "profile"]);
         assert!(c.oidc.client_secret.is_none());
         assert!(c.session_key.is_none());
+        assert!(c.scripts.is_empty());
+    }
+
+    #[test]
+    fn scripts_are_paths_or_urls_in_order() {
+        let mut vars = MINIMAL.to_vec();
+        vars.push((
+            "APPBAHN_UI_SCRIPTS",
+            " /tools/a.js  https://cdn.example.com/b.js ",
+        ));
+        let c = config(&vars).expect("a config");
+        assert_eq!(c.scripts, ["/tools/a.js", "https://cdn.example.com/b.js"]);
+        for wrong in [
+            "tools.js",
+            "//cdn.example.com/a.js",
+            "javascript:alert(1)",
+            "/a.js\"><script>alert(1)</script>",
+        ] {
+            vars.pop();
+            vars.push(("APPBAHN_UI_SCRIPTS", wrong));
+            let err = config(&vars).expect_err(wrong);
+            assert!(err.contains("APPBAHN_UI_SCRIPTS"), "{err}");
+        }
     }
 
     #[test]

@@ -339,23 +339,11 @@ pub fn strip(schema: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::check::reason;
+    use crate::rejection::reason;
+    use crate::slots::tests::toy;
     use crate::{Renderer, check, check_contracts, spec_schema};
-    use appbahn_api::{ContractSpec, ResourceTemplateSpec};
+    use appbahn_api::ResourceTemplateSpec;
     use appbahn_cel::reads_past_keys;
-    use std::sync::LazyLock;
-
-    static TOY: LazyLock<ContractSpec> = LazyLock::new(|| {
-        serde_json::from_value(json!({"keys": [
-            {"name": "host"},
-            {"name": "password", "secret": true},
-        ]}))
-        .expect("a contract")
-    });
-
-    fn toy(name: &str) -> Option<&'static ContractSpec> {
-        (name == "toy-v1").then_some(&*TOY)
-    }
 
     /// A template whose list parameter `uses` names resources of `toy/v1`
     /// in `uses[*].toy`, with a ConfigMap and a Secret of these data.

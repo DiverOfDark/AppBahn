@@ -2,8 +2,10 @@
 # What the controller may do, and nothing more: install its own CRDs and
 # built-in roles, generate a CRD and its roles per template, report on
 # templates, write binding Secrets, follow instances' volumes, share
-# resources across namespaces through grants and claims, and handle the
-# objects templates render (rbac.renderedKinds).
+# resources across namespaces through grants and claims, give each
+# project's environments their labelled namespaces, canvas layouts, quotas
+# and limits, and handle the objects
+# templates render (rbac.renderedKinds).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -39,6 +41,14 @@ rules:
   - apiGroups: [appbahn.cloud]
     resources: [resourcetemplates/status]
     verbs: [get, patch, update]
+  # Projects, with the finalizer of those whose environments delete their
+  # namespaces, and their status.
+  - apiGroups: [appbahn.cloud]
+    resources: [projects]
+    verbs: [get, list, watch, patch]
+  - apiGroups: [appbahn.cloud]
+    resources: [projects/status]
+    verbs: [get, patch, update]
   # Binding Secrets, with the outputs of each instance, and the Secrets
   # instances read, watched so a change to one reconciles its readers; the
   # copies of tenants' credentials, deleted when a slot no longer uses them.
@@ -46,10 +56,22 @@ rules:
     resources: [secrets]
     verbs: [get, list, watch, create, patch, delete]
   # A resource in use keeps a finalizer, released when its namespace is
-  # being deleted; grants match namespaces by their labels.
+  # being deleted; grants match namespaces by their labels. Each
+  # environment's namespace is created and labelled, and deleted when its
+  # environment is removed with the deletion policy Delete.
   - apiGroups: [""]
     resources: [namespaces]
-    verbs: [get]
+    verbs: [get, list, watch, create, patch, delete]
+  # Each environment's namespace gets its canvas layout, an empty ConfigMap,
+  # which people then change with their own RBAC.
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  # Each environment's namespace keeps the ResourceQuota and the LimitRange
+  # its project sets, watched so a change by hand is put back.
+  - apiGroups: [""]
+    resources: [resourcequotas, limitranges]
+    verbs: [get, list, watch, create, patch, delete]
   # The claims each instance renders, read for its status, and their
   # PersistentVolumes, retained or purged by the instance's deletionPolicy.
   - apiGroups: [""]
