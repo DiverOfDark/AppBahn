@@ -8,7 +8,7 @@ Website: [appbahn.cloud](https://appbahn.cloud)
 
 ## State
 
-AppBahn is at the start: templates generate their own kinds and render their instances, and the web UI shows them, but the catalog of ready-made templates is still to come. It installs with Helm: the chart `appbahn` in `deploy/charts/` holds the controller and, off by default, the web UI, with its plain manifests in `deploy/manifests/`. [appbahn.cloud](https://appbahn.cloud/docs/how-to/install/) has the install guide, and [CHANGELOG.md](CHANGELOG.md) lists what each release adds.
+AppBahn is at the start: templates generate their own kinds and render their instances, and the web UI shows them, but the catalog of ready-made templates is still to come. It installs with Helm: the chart `appbahn` in `deploy/charts/` holds the controller and, off by default, the web UI, with its plain manifests in `deploy/manifests/`. [appbahn.cloud](https://appbahn.cloud/docs/admins/how-to/install/) has the install guide, and [CHANGELOG.md](CHANGELOG.md) lists what each release adds.
 
 ## Building from source
 

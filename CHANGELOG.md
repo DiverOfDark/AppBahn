@@ -1,5 +1,21 @@
 Every release of AppBahn, newest first, with its new features and fixes.
 
+## 0.0.8 (2027-01-02)
+
+### Features
+
+- **ci:** Make the site's media in every e2e run
+- **site:** Add the bucket of the site's media
+- **site:** Deploy the site with the media of its commit
+- **site:** Serve the last release, and master as a preview
+- **site:** Split the docs into developer and admin trees
+
+### Fixes
+
+- **deploy:** Lower the homelab build's CPU request so it schedules next to CI
+- **ui:** Ask again soon after a refusal about a new kind
+- **site:** Keep docs readers in their own tree
+
 ## 0.0.7 (2026-12-30)
 
 ### Features

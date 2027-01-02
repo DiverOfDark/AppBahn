@@ -52,7 +52,7 @@ spec:
       kind: S3Identity
     - apiVersion: seaweed.seaweedfs.com/v1
       kind: S3Credentials
-  installHint: "Install the SeaweedFS operator and a SeaweedFS cluster named {{ $v.cluster.name }} in the namespace {{ $v.cluster.namespace }}: https://appbahn.cloud/docs/reference/buckets/"
+  installHint: "Install the SeaweedFS operator and a SeaweedFS cluster named {{ $v.cluster.name }} in the namespace {{ $v.cluster.namespace }}: https://appbahn.cloud/docs/admins/reference/buckets/"
   deletionPolicies: [Retain, Delete]
   parameters:
     type: object

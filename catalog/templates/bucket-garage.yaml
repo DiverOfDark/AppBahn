@@ -47,7 +47,7 @@ spec:
       kind: GarageBucket
     - apiVersion: garage.rajsingh.info/v1beta1
       kind: GarageKey
-  installHint: "Install the Garage operator and a Garage cluster named {{ $v.cluster.name }} in the namespace {{ $v.cluster.namespace }}: https://appbahn.cloud/docs/reference/buckets/"
+  installHint: "Install the Garage operator and a Garage cluster named {{ $v.cluster.name }} in the namespace {{ $v.cluster.namespace }}: https://appbahn.cloud/docs/admins/reference/buckets/"
   deletionPolicies: [Retain]
   parameters:
     type: object

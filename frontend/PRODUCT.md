@@ -53,7 +53,7 @@ The AppBahn web UI is where a developer works with AppBahn without YAML: open th
 ## Evidence on Hand
 
 - Real templates and examples in `catalog/`, with rendered snapshots.
-- Demo recordings of the UI in `site/public/demos/`.
+- Demo recordings of the UI, shown in the posts and docs on appbahn.cloud.
 - AppBahn runs its own homelab from `master`.
 - None yet: adopters, testimonials, usage numbers, benchmarks. Do not invent them.
 

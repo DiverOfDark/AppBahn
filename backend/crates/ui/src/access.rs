@@ -2,6 +2,12 @@
 //! one review per person, namespace, resource and verb, its answer reused for
 //! about a minute. A review runs through the cluster's whole authorizer chain,
 //! webhooks included, so its answer is the cluster's own.
+//!
+//! A refusal about a resource nobody asked about until a minute ago is
+//! reused for two seconds only. A kind a template just generated is asked
+//! about the moment it appears, before the cluster has the roles that grant
+//! it: kept for the minute, that refusal would hide the kind's instances
+//! from a person who may read them.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -22,6 +28,10 @@ use crate::session::User;
 
 /// How long an answer is reused.
 pub const TTL: Duration = Duration::from_secs(60);
+
+/// How long a refusal is reused while its resource is new here: first asked
+/// about less than [`TTL`] ago.
+const EARLY_REFUSAL: Duration = Duration::from_secs(2);
 
 /// One question: may the person `verb` `resource` in `group`, in
 /// `namespace` (empty: cluster-wide), and only the object `name` (empty:
@@ -148,32 +158,55 @@ struct Entry {
     answer: OnceCell<Answer>,
 }
 
+impl Entry {
+    /// Whether the answer is still reused at `now`, for a resource first
+    /// asked about at `known`. An answer still being asked for is.
+    fn fresh(&self, now: Instant, known: Instant) -> bool {
+        let age = now.duration_since(self.made);
+        let early_refusal =
+            self.answer.get().is_some_and(|a| !a.allowed) && self.made.duration_since(known) < TTL;
+        age < if early_refusal { EARLY_REFUSAL } else { TTL }
+    }
+}
+
 type Key = (User, Question);
+
+/// The answers kept, and when each resource, by group and name, was first
+/// asked about.
+#[derive(Default)]
+struct Kept {
+    entries: HashMap<Key, Arc<Entry>>,
+    known: HashMap<(String, String), Instant>,
+}
 
 /// The answers of the last minute, shared by every request and connection of
 /// a person.
 pub struct Reviews<R> {
     reviewer: R,
-    entries: Mutex<HashMap<Key, Arc<Entry>>>,
+    kept: Mutex<Kept>,
 }
 
 impl<R: Reviewer> Reviews<R> {
     pub fn new(reviewer: R) -> Reviews<R> {
         Reviews {
             reviewer,
-            entries: Mutex::new(HashMap::new()),
+            kept: Mutex::new(Kept::default()),
         }
     }
 
     /// The answer to the question for the person: reused while it is younger
-    /// than the TTL, and asked once however many requests wait for it.
+    /// than the TTL, or than two seconds for a refusal about a resource new
+    /// here, and asked once however many requests wait for it.
     pub async fn check(&self, user: &User, question: &Question) -> Result<Answer, String> {
         let entry = {
-            let mut entries = self.entries.lock().expect("the reviews lock");
+            let mut kept = self.kept.lock().expect("the reviews lock");
+            let Kept { entries, known } = &mut *kept;
             let now = Instant::now();
+            let resource = (question.group.clone(), question.resource.clone());
+            let known = *known.entry(resource).or_insert(now);
             let key = (user.clone(), question.clone());
             match entries.get(&key) {
-                Some(e) if now.duration_since(e.made) < TTL => e.clone(),
+                Some(e) if e.fresh(now, known) => e.clone(),
                 _ => {
                     entries.retain(|_, e| now.duration_since(e.made) < TTL);
                     let fresh = Arc::new(Entry {
@@ -211,6 +244,8 @@ mod tests {
     #[derive(Default)]
     struct Counting {
         asked: AtomicUsize,
+        /// Whom it allows besides alice.
+        also: Mutex<Option<&'static str>>,
     }
 
     impl Reviewer for Arc<Counting> {
@@ -218,7 +253,8 @@ mod tests {
             self.asked.fetch_add(1, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(10)).await;
             Ok(Answer {
-                allowed: user.username == "alice",
+                allowed: user.username == "alice"
+                    || *self.also.lock().expect("the lock") == Some(user.username.as_str()),
                 reason: String::new(),
             })
         }
@@ -266,6 +302,38 @@ mod tests {
             .await
             .expect("an answer");
         assert_eq!(counting.asked.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_about_a_resource_new_here_is_asked_again_after_two_seconds() {
+        let counting = Arc::new(Counting::default());
+        let reviews = Reviews::new(counting.clone());
+        let bob = user("bob");
+        let asked = || counting.asked.load(Ordering::SeqCst);
+        let allowed = async |question: &Question| {
+            let answer = reviews.check(&bob, question).await;
+            answer.expect("an answer").allowed
+        };
+
+        // The kind appeared, and its roles are not there yet.
+        let webapps = Question::cluster("list", "platform.example.com", "webapps");
+        assert!(!allowed(&webapps).await);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(!allowed(&webapps).await);
+        assert_eq!(asked(), 1);
+
+        *counting.also.lock().expect("the lock") = Some("bob");
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(allowed(&webapps).await);
+        assert_eq!(asked(), 2);
+
+        // A refusal about a resource known for a minute is kept the minute.
+        *counting.also.lock().expect("the lock") = None;
+        tokio::time::advance(Duration::from_secs(61)).await;
+        assert!(!allowed(&webapps).await);
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert!(!allowed(&webapps).await);
+        assert_eq!(asked(), 3);
     }
 
     #[test]
